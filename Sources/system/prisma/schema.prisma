@@ -879,30 +879,70 @@ model HoangDungAdmin {
   @@schema("webdrop")
 }
 
+// Invoice có thể chứa nhiều mặt hàng (vd Bánh vuông + Bánh tày trong cùng 1 hóa đơn
+// "Bánh chưng Tết") — mỗi mặt hàng có đơn giá/đơn vị/số lượng mục tiêu riêng.
+// publicSlug (random, không đoán được) dùng cho link công khai /hoangdung/[slug] —
+// tránh dò ID tuần tự xem được hóa đơn không được chia sẻ cho mình.
 model HoangDungInvoice {
-  id            Int      @id @default(autoincrement())
-  title         String
-  unitPrice     Int      @map("unit_price")
-  unit          String
-  totalQuantity Int      @map("total_quantity")
-  createdAt     DateTime @default(now()) @map("created_at")
-  updatedAt     DateTime @updatedAt @map("updated_at")
-  orders        HoangDungOrder[]
+  id         Int      @id @default(autoincrement())
+  publicSlug String   @unique @map("public_slug")
+  title      String
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+  items      HoangDungInvoiceItem[]
+  orders     HoangDungOrder[]
 
   @@map("hoang_dung_invoices")
   @@schema("webdrop")
 }
 
+model HoangDungInvoiceItem {
+  id             Int      @id @default(autoincrement())
+  invoiceId      Int      @map("invoice_id")
+  name           String
+  unitPrice      Int      @map("unit_price")
+  unit           String
+  targetQuantity Int      @map("target_quantity")
+  sortOrder      Int      @default(0) @map("sort_order")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+  invoice        HoangDungInvoice     @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  orderItems     HoangDungOrderItem[]
+
+  @@index([invoiceId])
+  @@map("hoang_dung_invoice_items")
+  @@schema("webdrop")
+}
+
+// 1 order = 1 người đặt hàng (1 dòng trong bảng order), có thể đặt số lượng khác nhau
+// cho từng mặt hàng qua HoangDungOrderItem. tokenHash (sha256 của token ngẫu nhiên trả
+// về 1 lần lúc tạo, không lưu bản rõ) dùng để xác thực "xóa dòng đặt hàng của mình" —
+// không ai khác xóa được dòng của người khác dù biết orderId (fix IDOR phát hiện lúc review).
 model HoangDungOrder {
-  id        Int              @id @default(autoincrement())
-  invoiceId Int              @map("invoice_id")
-  fullName  String           @map("full_name")
-  quantity  Int
+  id        Int      @id @default(autoincrement())
+  invoiceId Int      @map("invoice_id")
+  fullName  String   @map("full_name")
   note      String?
-  createdAt DateTime         @default(now()) @map("created_at")
-  invoice   HoangDungInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  tokenHash String   @map("token_hash")
+  createdAt DateTime @default(now()) @map("created_at")
+  invoice   HoangDungInvoice     @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  items     HoangDungOrderItem[]
 
   @@index([invoiceId])
   @@map("hoang_dung_orders")
+  @@schema("webdrop")
+}
+
+model HoangDungOrderItem {
+  id       Int @id @default(autoincrement())
+  orderId  Int @map("order_id")
+  itemId   Int @map("item_id")
+  quantity Int
+  order    HoangDungOrder       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  item     HoangDungInvoiceItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@unique([orderId, itemId])
+  @@index([itemId])
+  @@map("hoang_dung_order_items")
   @@schema("webdrop")
 }

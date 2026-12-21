@@ -3,19 +3,7 @@ import { prisma } from '@/lib/prisma'
 import { getHoangDungSession } from '@/lib/hoangdungAuth'
 import { validateHoangDungInvoiceInput } from '@/lib/hoangdungValidation'
 
-export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const session = await getHoangDungSession()
-  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-
-  const { id } = await params
-  const invoiceId = parseInt(id, 10)
-  if (!Number.isInteger(invoiceId)) return NextResponse.json({ error: 'ID không hợp lệ' }, { status: 400 })
-
-  const invoice = await prisma.hoangDungInvoice.findUnique({ where: { id: invoiceId } })
-  if (!invoice) return NextResponse.json({ error: 'Không tìm thấy hóa đơn' }, { status: 404 })
-
-  return NextResponse.json({ invoice })
-}
+class InvoiceNotFoundError extends Error {}
 
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const session = await getHoangDungSession()
@@ -30,12 +18,55 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   if (!result.ok) return NextResponse.json({ error: result.error }, { status: 400 })
 
   try {
-    const invoice = await prisma.hoangDungInvoice.update({
-      where: { id: invoiceId },
-      data: result.data,
+    const invoice = await prisma.$transaction(async (tx) => {
+      const existing = await tx.hoangDungInvoice.findUnique({
+        where: { id: invoiceId },
+        include: { items: true },
+      })
+      if (!existing) throw new InvoiceNotFoundError()
+
+      await tx.hoangDungInvoice.update({ where: { id: invoiceId }, data: { title: result.data.title } })
+
+      const existingIds = new Set(existing.items.map((it) => it.id))
+      const submittedIds = new Set(result.data.items.filter((it) => typeof it.id === 'number').map((it) => it.id as number))
+
+      // Xóa các mặt hàng không còn trong danh sách gửi lên (cascade xóa luôn order_items liên quan)
+      const removedIds = [...existingIds].filter((itemId) => !submittedIds.has(itemId))
+      if (removedIds.length > 0) {
+        await tx.hoangDungInvoiceItem.deleteMany({ where: { id: { in: removedIds }, invoiceId } })
+      }
+
+      for (let index = 0; index < result.data.items.length; index++) {
+        const it = result.data.items[index]
+        if (typeof it.id === 'number' && existingIds.has(it.id)) {
+          await tx.hoangDungInvoiceItem.update({
+            where: { id: it.id },
+            data: { name: it.name, unitPrice: it.unitPrice, unit: it.unit, targetQuantity: it.targetQuantity, sortOrder: index },
+          })
+        } else {
+          await tx.hoangDungInvoiceItem.create({
+            data: { invoiceId, name: it.name, unitPrice: it.unitPrice, unit: it.unit, targetQuantity: it.targetQuantity, sortOrder: index },
+          })
+        }
+      }
+
+      // Dọn các đơn đặt hàng không còn mặt hàng nào (do mặt hàng của nó vừa bị xóa ở trên)
+      if (removedIds.length > 0) {
+        await tx.hoangDungOrder.deleteMany({ where: { invoiceId, items: { none: {} } } })
+      }
+
+      return tx.hoangDungInvoice.findUnique({
+        where: { id: invoiceId },
+        include: { items: { orderBy: { sortOrder: 'asc' } } },
+      })
     })
+
     return NextResponse.json({ invoice })
-  } catch {
-    return NextResponse.json({ error: 'Không tìm thấy hóa đơn' }, { status: 404 })
+  } catch (err) {
+    if (err instanceof InvoiceNotFoundError) {
+      return NextResponse.json({ error: 'Không tìm thấy hóa đơn' }, { status: 404 })
+    }
+    console.error('[hoangdung] PUT invoice failed:', err)
+    return NextResponse.json({ error: 'Có lỗi xảy ra, vui lòng thử lại' }, { status: 500 })
   }
 }

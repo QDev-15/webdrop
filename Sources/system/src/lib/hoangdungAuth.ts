@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from 'crypto'
+import { createHmac, createHash, randomBytes, timingSafeEqual } from 'crypto'
 import { cookies } from 'next/headers'
 import { hashPassword, verifyPassword } from './auth'
 
@@ -70,3 +70,29 @@ export async function getHoangDungSession(): Promise<HoangDungSessionPayload | n
 }
 
 export const HOANGDUNG_COOKIE_NAME = COOKIE_NAME
+
+// ─── Slug công khai cho hóa đơn (route /hoangdung/[slug]) — random, không đoán được
+// từ id tuần tự, tránh dò link hóa đơn không được chia sẻ cho mình. ───
+
+export function generatePublicSlug(): string {
+  return randomBytes(9).toString('base64url') // 12 ký tự URL-safe, ~72 bit entropy
+}
+
+// ─── Token "chủ sở hữu" dòng đặt hàng — trả về bản rõ 1 lần duy nhất lúc tạo đơn (client
+// lưu localStorage), DB chỉ lưu hash. Dùng để xác thực "xóa dòng đặt hàng của mình" mà
+// không cần tài khoản — chặn người khác xóa đơn không phải của họ (IDOR phát hiện lúc review). ───
+
+export function generateOrderToken(): string {
+  return randomBytes(24).toString('base64url')
+}
+
+export function hashOrderToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex')
+}
+
+export function verifyOrderToken(token: string, storedHash: string): boolean {
+  const hash = hashOrderToken(token)
+  const hashBuf = Buffer.from(hash, 'hex')
+  const storedBuf = Buffer.from(storedHash, 'hex')
+  return hashBuf.length === storedBuf.length && timingSafeEqual(hashBuf, storedBuf)
+}

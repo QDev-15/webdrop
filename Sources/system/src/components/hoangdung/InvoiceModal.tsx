@@ -2,15 +2,22 @@
 
 import { useEffect, useState } from 'react'
 
+export interface HoangDungInvoiceItemForm {
+  id?: number
+  name: string
+  unitPriceText: string
+  unit: string
+  targetQuantityText: string
+}
+
 export interface HoangDungInvoiceForm {
   id?: number
   title: string
-  unitPrice: number
-  unit: string
-  totalQuantity: number
+  items: HoangDungInvoiceItemForm[]
 }
 
-const EMPTY_FORM: HoangDungInvoiceForm = { title: '', unitPrice: 0, unit: '', totalQuantity: 1 }
+const EMPTY_ITEM: HoangDungInvoiceItemForm = { name: '', unitPriceText: '', unit: '', targetQuantityText: '1' }
+const EMPTY_FORM: HoangDungInvoiceForm = { title: '', items: [{ ...EMPTY_ITEM }] }
 
 function formatThousands(n: number): string {
   if (!Number.isFinite(n)) return ''
@@ -20,6 +27,10 @@ function formatThousands(n: number): string {
 function parseThousands(s: string): number {
   const digits = s.replace(/[^\d]/g, '')
   return digits ? parseInt(digits, 10) : 0
+}
+
+function itemAmount(item: HoangDungInvoiceItemForm): number {
+  return parseThousands(item.unitPriceText) * (parseInt(item.targetQuantityText, 10) || 0)
 }
 
 export default function InvoiceModal({
@@ -32,28 +43,64 @@ export default function InvoiceModal({
   onSaved: () => void
 }) {
   const [form, setForm] = useState<HoangDungInvoiceForm>(initial ?? EMPTY_FORM)
-  const [priceText, setPriceText] = useState(formatThousands((initial ?? EMPTY_FORM).unitPrice))
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
-    const base = initial ?? EMPTY_FORM
-    setForm(base)
-    setPriceText(formatThousands(base.unitPrice))
+    setForm(initial ?? EMPTY_FORM)
     setError('')
   }, [initial])
 
   const isEdit = typeof form.id === 'number'
-  const amount = form.unitPrice * form.totalQuantity
+  const totalAmount = form.items.reduce((sum, it) => sum + itemAmount(it), 0)
+
+  function updateItem(index: number, patch: Partial<HoangDungInvoiceItemForm>) {
+    setForm((f) => ({
+      ...f,
+      items: f.items.map((it, i) => (i === index ? { ...it, ...patch } : it)),
+    }))
+  }
+
+  function addItem() {
+    setForm((f) => ({ ...f, items: [...f.items, { ...EMPTY_ITEM }] }))
+  }
+
+  function removeItem(index: number) {
+    const item = form.items[index]
+    if (typeof item.id === 'number') {
+      const confirmed = window.confirm(
+        `Xóa mặt hàng "${item.name || 'này'}"? Toàn bộ số lượng đã đặt của mặt hàng này trong các đơn đặt hàng hiện có sẽ bị xóa theo khi lưu.`
+      )
+      if (!confirmed) return
+    }
+    setForm((f) => ({ ...f, items: f.items.filter((_, i) => i !== index) }))
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     setError('')
 
     if (!form.title.trim()) return setError('Vui lòng nhập tên hóa đơn')
-    if (!form.unit.trim()) return setError('Vui lòng nhập đơn vị')
-    if (form.unit.trim().length > 10) return setError('Đơn vị tối đa 10 ký tự')
-    if (!Number.isInteger(form.totalQuantity) || form.totalQuantity < 1) return setError('Tổng số lượng phải từ 1 trở lên')
+    if (form.items.length === 0) return setError('Cần ít nhất 1 mặt hàng')
+
+    const items = []
+    for (let i = 0; i < form.items.length; i++) {
+      const it = form.items[i]
+      if (!it.name.trim()) return setError(`Mặt hàng #${i + 1}: vui lòng nhập tên`)
+      if (!it.unit.trim()) return setError(`Mặt hàng #${i + 1}: vui lòng nhập đơn vị`)
+      if (it.unit.trim().length > 10) return setError(`Mặt hàng #${i + 1}: đơn vị tối đa 10 ký tự`)
+      const targetQuantity = parseInt(it.targetQuantityText, 10)
+      if (!Number.isInteger(targetQuantity) || targetQuantity < 1) {
+        return setError(`Mặt hàng #${i + 1}: tổng số lượng phải từ 1 trở lên`)
+      }
+      items.push({
+        id: it.id,
+        name: it.name.trim(),
+        unit: it.unit.trim(),
+        unitPrice: parseThousands(it.unitPriceText),
+        targetQuantity,
+      })
+    }
 
     setSaving(true)
     try {
@@ -62,12 +109,7 @@ export default function InvoiceModal({
       const res = await fetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: form.title.trim(),
-          unitPrice: form.unitPrice,
-          unit: form.unit.trim(),
-          totalQuantity: form.totalQuantity,
-        }),
+        body: JSON.stringify({ title: form.title.trim(), items }),
       })
       const data = await res.json()
       if (!res.ok) {
@@ -88,7 +130,7 @@ export default function InvoiceModal({
       style={{ background: 'rgba(0,0,0,.5)' }}
       onClick={(e) => { if (e.target === e.currentTarget) onClose() }}
     >
-      <div className="modal-dialog modal-dialog-centered">
+      <div className="modal-dialog modal-dialog-centered modal-lg">
         <div className="modal-content">
           <form onSubmit={handleSubmit}>
             <div className="modal-header">
@@ -104,65 +146,94 @@ export default function InvoiceModal({
                   id="hd-title"
                   className="form-control"
                   value={form.title}
+                  maxLength={200}
                   onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
                   placeholder="VD: Bánh chưng Tết 2027"
                   required
                 />
               </div>
 
-              <div className="row">
-                <div className="col-7 mb-3">
-                  <label className="form-label" htmlFor="hd-price">Đơn giá</label>
-                  <div className="input-group">
+              <label className="form-label">Mặt hàng</label>
+              {form.items.map((item, index) => (
+                <div className="row g-2 align-items-end mb-2 border rounded p-2 mx-0" key={index}>
+                  <div className="col-md-4">
+                    <label className="form-label small text-muted" htmlFor={`item-name-${index}`}>Tên mặt hàng</label>
                     <input
-                      id="hd-price"
-                      className="form-control text-end"
-                      inputMode="numeric"
-                      value={priceText}
-                      onChange={(e) => {
-                        const n = parseThousands(e.target.value)
-                        setPriceText(formatThousands(n))
-                        setForm((f) => ({ ...f, unitPrice: n }))
-                      }}
-                      placeholder="0"
+                      id={`item-name-${index}`}
+                      className="form-control"
+                      value={item.name}
+                      maxLength={100}
+                      onChange={(e) => updateItem(index, { name: e.target.value })}
+                      placeholder="VD: Bánh vuông"
                       required
                     />
-                    <span className="input-group-text">đ</span>
+                  </div>
+                  <div className="col-md-3">
+                    <label className="form-label small text-muted" htmlFor={`item-price-${index}`}>Đơn giá</label>
+                    <div className="input-group">
+                      <input
+                        id={`item-price-${index}`}
+                        className="form-control text-end"
+                        inputMode="numeric"
+                        value={formatThousands(parseThousands(item.unitPriceText))}
+                        onChange={(e) => updateItem(index, { unitPriceText: e.target.value })}
+                        placeholder="0"
+                        required
+                      />
+                      <span className="input-group-text">đ</span>
+                    </div>
+                  </div>
+                  <div className="col-md-2">
+                    <label className="form-label small text-muted" htmlFor={`item-unit-${index}`}>Đơn vị</label>
+                    <input
+                      id={`item-unit-${index}`}
+                      className="form-control"
+                      value={item.unit}
+                      maxLength={10}
+                      onChange={(e) => updateItem(index, { unit: e.target.value })}
+                      placeholder="VD: cái"
+                      required
+                    />
+                  </div>
+                  <div className="col-md-2">
+                    <label className="form-label small text-muted" htmlFor={`item-qty-${index}`}>Tổng số lượng</label>
+                    <input
+                      id={`item-qty-${index}`}
+                      type="number"
+                      className="form-control"
+                      min={1}
+                      step={1}
+                      value={item.targetQuantityText}
+                      onChange={(e) => updateItem(index, { targetQuantityText: e.target.value })}
+                      required
+                    />
+                  </div>
+                  <div className="col-md-1 d-flex justify-content-center">
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-outline-danger"
+                      title="Xóa mặt hàng"
+                      onClick={() => removeItem(index)}
+                      disabled={form.items.length === 1}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  <div className="col-12 text-end text-muted small">
+                    Thành tiền: {formatThousands(itemAmount(item))} đ
                   </div>
                 </div>
-                <div className="col-5 mb-3">
-                  <label className="form-label" htmlFor="hd-unit">Đơn vị</label>
-                  <input
-                    id="hd-unit"
-                    className="form-control"
-                    value={form.unit}
-                    maxLength={10}
-                    onChange={(e) => setForm((f) => ({ ...f, unit: e.target.value }))}
-                    placeholder="VD: cái"
-                    required
-                  />
-                </div>
-              </div>
+              ))}
 
-              <div className="mb-3">
-                <label className="form-label" htmlFor="hd-qty">Tổng số lượng</label>
-                <input
-                  id="hd-qty"
-                  type="number"
-                  className="form-control"
-                  min={1}
-                  step={1}
-                  value={form.totalQuantity}
-                  onChange={(e) => setForm((f) => ({ ...f, totalQuantity: parseInt(e.target.value, 10) || 1 }))}
-                  required
-                />
-              </div>
+              <button type="button" className="btn btn-sm btn-outline-success mb-3" onClick={addItem}>
+                + Thêm mặt hàng
+              </button>
 
               <div className="mb-1">
-                <label className="form-label">Thành tiền</label>
+                <label className="form-label">Tổng thành tiền</label>
                 <input
                   className="form-control fw-bold"
-                  value={`${formatThousands(amount)} đ`}
+                  value={`${formatThousands(totalAmount)} đ`}
                   disabled
                   readOnly
                 />

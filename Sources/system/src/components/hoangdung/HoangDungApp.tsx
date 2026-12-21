@@ -4,13 +4,21 @@ import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import InvoiceModal, { HoangDungInvoiceForm } from './InvoiceModal'
 
-interface InvoiceRow {
+interface InvoiceItemRow {
   id: number
-  title: string
+  name: string
   unitPrice: number
   unit: string
-  totalQuantity: number
+  targetQuantity: number
   amount: number
+}
+
+interface InvoiceRow {
+  id: number
+  publicSlug: string
+  title: string
+  items: InvoiceItemRow[]
+  totalAmount: number
   orderCount: number
 }
 
@@ -52,7 +60,7 @@ function LoginForm() {
     <div className="d-flex align-items-center justify-content-center min-vh-100 bg-light">
       <div className="card shadow-sm" style={{ width: 360 }}>
         <div className="card-body p-4">
-          <h5 className="text-center mb-4">🧧 Đăng nhập quản lý hóa đơn</h5>
+          <h1 className="h5 text-center mb-4">🧧 Đăng nhập quản lý hóa đơn</h1>
           <form onSubmit={handleSubmit}>
             {error && <div className="alert alert-danger py-2">{error}</div>}
             <div className="mb-3">
@@ -110,20 +118,20 @@ function Dashboard() {
     router.refresh()
   }
 
-  function handleCopyLink(id: number) {
-    const url = `${window.location.origin}/hoangdung/${id}`
+  function handleCopyLink(inv: InvoiceRow) {
+    const url = `${window.location.origin}/hoangdung/${inv.publicSlug}`
     navigator.clipboard.writeText(url).then(() => {
-      setCopiedId(id)
-      setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1800)
+      setCopiedId(inv.id)
+      setTimeout(() => setCopiedId((cur) => (cur === inv.id ? null : cur)), 1800)
     }).catch(() => {
       window.prompt('Copy link bên dưới:', url)
     })
   }
 
   return (
-    <div className="container py-4" style={{ maxWidth: 1100 }}>
+    <div className="container py-4" style={{ maxWidth: 1200 }}>
       <div className="d-flex justify-content-between align-items-center mb-4">
-        <h4 className="mb-0">🧧 Quản lý hóa đơn — Hoàng Dũng</h4>
+        <h1 className="h4 mb-0">🧧 Quản lý hóa đơn — Hoàng Dũng</h1>
         <button className="btn btn-outline-secondary btn-sm" onClick={handleLogout}>Đăng xuất</button>
       </div>
 
@@ -138,32 +146,36 @@ function Dashboard() {
           <thead className="table-light">
             <tr>
               <th>Tên hóa đơn</th>
-              <th className="text-end">Đơn giá</th>
-              <th>Đơn vị</th>
-              <th className="text-end">Tổng số lượng</th>
-              <th className="text-end">Thành tiền</th>
+              <th>Mặt hàng</th>
+              <th className="text-end">Tổng thành tiền</th>
+              <th className="text-end">Đã đặt</th>
               <th style={{ width: 200 }}></th>
             </tr>
           </thead>
           <tbody>
             {invoices === null && (
-              <tr><td colSpan={6} className="text-center text-muted py-4">Đang tải...</td></tr>
+              <tr><td colSpan={5} className="text-center text-muted py-4">Đang tải...</td></tr>
             )}
             {invoices !== null && invoices.length === 0 && (
-              <tr><td colSpan={6} className="text-center text-muted py-4">Chưa có hóa đơn nào</td></tr>
+              <tr><td colSpan={5} className="text-center text-muted py-4">Chưa có hóa đơn nào</td></tr>
             )}
             {invoices?.map((inv) => (
               <tr key={inv.id}>
                 <td>{inv.title}</td>
-                <td className="text-end">{formatThousands(inv.unitPrice)} đ</td>
-                <td>{inv.unit}</td>
-                <td className="text-end">{inv.totalQuantity}</td>
-                <td className="text-end fw-semibold">{formatThousands(inv.amount)} đ</td>
+                <td>
+                  {inv.items.map((it) => (
+                    <div key={it.id} className="small">
+                      {it.name} — {formatThousands(it.unitPrice)} đ/{it.unit} × {it.targetQuantity}
+                    </div>
+                  ))}
+                </td>
+                <td className="text-end fw-semibold">{formatThousands(inv.totalAmount)} đ</td>
+                <td className="text-end">{inv.orderCount}</td>
                 <td>
                   <div className="d-flex gap-2 justify-content-end">
                     <button
                       className="btn btn-sm btn-outline-secondary"
-                      onClick={() => handleCopyLink(inv.id)}
+                      onClick={() => handleCopyLink(inv)}
                     >
                       {copiedId === inv.id ? 'Đã copy!' : 'Copy link'}
                     </button>
@@ -172,9 +184,13 @@ function Dashboard() {
                       onClick={() => setModalInitial({
                         id: inv.id,
                         title: inv.title,
-                        unitPrice: inv.unitPrice,
-                        unit: inv.unit,
-                        totalQuantity: inv.totalQuantity,
+                        items: inv.items.map((it) => ({
+                          id: it.id,
+                          name: it.name,
+                          unitPriceText: String(it.unitPrice),
+                          unit: it.unit,
+                          targetQuantityText: String(it.targetQuantity),
+                        })),
                       })}
                     >
                       Sửa
