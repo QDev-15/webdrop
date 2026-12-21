@@ -46,7 +46,9 @@ export default function CustomerOrderFlow({
   const [error, setError] = useState('')
   const [msg, setMsg] = useState('')
 
-  const [saved, setSaved] = useState<SavedOrder | null>(null)
+  const [orders, setOrders] = useState<SavedOrder[]>([])
+  // null = xem danh sách; 'new' = đang tạo đơn mới; number = đang sửa đơn id đó
+  const [editing, setEditing] = useState<null | 'new' | number>(null)
   const [fullName, setFullName] = useState('')
   const [quantities, setQuantities] = useState<Record<number, string>>({})
   const [note, setNote] = useState('')
@@ -57,54 +59,61 @@ export default function CustomerOrderFlow({
   const calcAmount = (list: { itemId: number; quantity: number }[]) =>
     list.reduce((sum, it) => sum + (priceById.current[it.itemId]?.unitPrice ?? 0) * it.quantity, 0)
 
-  // ── Payload / tổng từ form hiện tại ──
+  // Payload / tổng từ form hiện tại
   const liveItems = items
     .map((it) => ({ itemId: it.id, quantity: parseInt(quantities[it.id] ?? '', 10) || 0 }))
     .filter((it) => it.quantity > 0)
   const liveQty = liveItems.reduce((s, it) => s + it.quantity, 0)
   const liveAmount = calcAmount(liveItems)
 
-  const savedAmount = saved ? calcAmount(saved.items) : 0
-
-  function prefillFrom(order: SavedOrder) {
-    setFullName(order.fullName)
-    setNote(order.note ?? '')
-    const q: Record<number, string> = {}
-    for (const oi of order.items) q[oi.itemId] = String(oi.quantity)
-    setQuantities(q)
-  }
+  // Chỉ được đặt đơn MỚI khi KHÔNG còn đơn nào chưa thanh toán (đơn cũ phải trả xong hoặc bị hủy).
+  const hasUnpaid = orders.some((o) => !o.paid)
+  const canCreate = !completed && !hasUnpaid
 
   function resetForm() {
     setFullName('')
     setNote('')
     setQuantities({})
   }
+  function startCreate() {
+    setEditing('new'); resetForm(); setError(''); setMsg('')
+  }
+  function startEdit(o: SavedOrder) {
+    setEditing(o.id)
+    setFullName(o.fullName)
+    setNote(o.note ?? '')
+    const q: Record<number, string> = {}
+    for (const oi of o.items) q[oi.itemId] = String(oi.quantity)
+    setQuantities(q)
+    setError(''); setMsg('')
+  }
+  function backToList() {
+    setEditing(null); setError('')
+  }
 
-  // ── Bước 1: nhập SĐT → tra cứu ──
+  async function fetchOrders(): Promise<SavedOrder[] | null> {
+    const res = await fetch(`/api/hoangdung/public/${slug}/lookup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: phone.trim() }),
+    })
+    if (!res.ok) return null
+    const data = await res.json()
+    return (data.orders ?? []) as SavedOrder[]
+  }
+
+  // Bước 1: nhập SĐT → tra cứu
   async function handleContinue(e: React.FormEvent) {
     e.preventDefault()
-    setError('')
-    setMsg('')
+    setError(''); setMsg('')
     if (!isValidHoangDungPhone(phone)) return
     setBusy(true)
     try {
-      const res = await fetch(`/api/hoangdung/public/${slug}/lookup`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: phone.trim() }),
-      })
-      const data = await res.json()
-      if (!res.ok) {
-        setError(data.error || 'Có lỗi xảy ra')
-        return
-      }
-      if (data.order) {
-        setSaved(data.order)
-        prefillFrom(data.order)
-      } else {
-        setSaved(null)
-        resetForm()
-      }
+      const list = await fetchOrders()
+      if (list === null) { setError('Có lỗi xảy ra'); return }
+      setOrders(list)
+      // Chưa có đơn nào + đang mở nhận đơn → vào thẳng form đặt mới
+      setEditing(list.length === 0 && !completed ? 'new' : null)
       setStep('order')
     } catch {
       setError('Không kết nối được tới máy chủ')
@@ -113,18 +122,22 @@ export default function CustomerOrderFlow({
     }
   }
 
-  // ── Đặt mới / cập nhật ──
+  async function reload() {
+    const list = await fetchOrders()
+    if (list) setOrders(list)
+  }
+
+  // Đặt mới / cập nhật
   async function handleSubmit() {
-    setError('')
-    setMsg('')
+    setError(''); setMsg('')
     if (!fullName.trim()) return setError('Vui lòng nhập họ tên')
     if (liveItems.length === 0) return setError('Vui lòng nhập số lượng cho ít nhất 1 mặt hàng')
 
     setBusy(true)
     try {
-      const isUpdate = !!saved
+      const isUpdate = typeof editing === 'number'
       const url = isUpdate
-        ? `/api/hoangdung/public/${slug}/orders/${saved!.id}`
+        ? `/api/hoangdung/public/${slug}/orders/${editing}`
         : `/api/hoangdung/public/${slug}/orders`
       const res = await fetch(url, {
         method: isUpdate ? 'PUT' : 'POST',
@@ -132,12 +145,9 @@ export default function CustomerOrderFlow({
         body: JSON.stringify({ fullName: fullName.trim(), phone: phone.trim(), note: note.trim(), items: liveItems }),
       })
       const data = await res.json()
-      if (!res.ok) {
-        setError(data.error || 'Có lỗi xảy ra')
-        return
-      }
-      setSaved(data.order)
-      prefillFrom(data.order)
+      if (!res.ok) { setError(data.error || 'Có lỗi xảy ra'); return }
+      await reload()
+      setEditing(null)
       setMsg(isUpdate ? 'Đã cập nhật đơn' : 'Đặt hàng thành công')
     } catch {
       setError('Không kết nối được tới máy chủ')
@@ -146,25 +156,20 @@ export default function CustomerOrderFlow({
     }
   }
 
-  async function handleDelete() {
-    if (!saved) return
-    if (!window.confirm('Xóa đơn hàng của bạn?')) return
-    setError('')
-    setMsg('')
+  async function handleDelete(orderId: number) {
+    if (!window.confirm('Xóa đơn hàng này?')) return
+    setError(''); setMsg('')
     setBusy(true)
     try {
-      const res = await fetch(`/api/hoangdung/public/${slug}/orders/${saved.id}`, {
+      const res = await fetch(`/api/hoangdung/public/${slug}/orders/${orderId}`, {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ phone: phone.trim() }),
       })
       const data = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        setError(data.error || 'Không xóa được')
-        return
-      }
-      setSaved(null)
-      resetForm()
+      if (!res.ok) { setError(data.error || 'Không xóa được'); return }
+      await reload()
+      setEditing(null)
       setMsg('Đã xóa đơn hàng')
     } catch {
       setError('Không kết nối được tới máy chủ')
@@ -173,27 +178,14 @@ export default function CustomerOrderFlow({
     }
   }
 
-  // ── Polling: tự cập nhật trạng thái "đã thanh toán" khi chủ/webhook xác nhận ──
-  const pollPaid = useCallback(async () => {
-    try {
-      const res = await fetch(`/api/hoangdung/public/${slug}/lookup`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: phone.trim() }),
-      })
-      if (!res.ok) return
-      const data = await res.json()
-      if (data.order?.paid) {
-        setSaved((cur) => (cur ? { ...cur, paid: true } : cur))
-      }
-    } catch { /* bỏ qua lỗi mạng tạm thời khi polling */ }
-  }, [slug, phone])
-
+  // Polling: tự cập nhật trạng thái "đã thanh toán" khi chủ/webhook xác nhận
+  const pollRef = useRef(reload)
+  pollRef.current = reload
   useEffect(() => {
-    if (step !== 'order' || !saved || saved.paid || completed) return
-    const id = setInterval(pollPaid, 5000)
+    if (step !== 'order' || !hasUnpaid) return
+    const id = setInterval(() => pollRef.current(), 5000)
     return () => clearInterval(id)
-  }, [step, saved, completed, pollPaid])
+  }, [step, hasUnpaid])
 
   const phoneOk = isValidHoangDungPhone(phone)
 
@@ -225,46 +217,93 @@ export default function CustomerOrderFlow({
     )
   }
 
-  // ───────────────────────── Màn order ─────────────────────────
-  const formVisible = !completed && !(saved && saved.paid)
-  const qrContent = saved ? `HD${saved.id}` : ''
-  const qrUrl = bank && saved && savedAmount > 0
-    ? `https://img.vietqr.io/image/${encodeURIComponent(bank.bankCode)}-${encodeURIComponent(bank.accountNo)}-compact2.jpg`
-      + `?amount=${savedAmount}&addInfo=${encodeURIComponent(qrContent)}&accountName=${encodeURIComponent(bank.accountName)}`
-    : null
+  // ───────────────────────── Form đặt / sửa 1 đơn ─────────────────────────
+  const renderForm = () => (
+    <div className="card">
+      <div className="card-body">
+        <h6 className="card-title mb-3">{editing === 'new' ? 'Đặt đơn mới' : 'Sửa đơn hàng'}</h6>
 
-  return (
-    <div className="mx-auto" style={{ maxWidth: 560 }}>
-      <div className="d-flex justify-content-between align-items-center mb-2">
-        <button type="button" className="btn btn-sm btn-link px-0" onClick={() => { setStep('phone'); setSaved(null); resetForm(); setError(''); setMsg('') }}>
-          ← Đổi số điện thoại
-        </button>
-        <span className="small text-muted">SĐT: {phone.trim()}</span>
+        <div className="mb-3">
+          <label className="form-label" htmlFor="cf-name">Họ tên <span className="text-danger">*</span></label>
+          <input
+            id="cf-name"
+            className="form-control"
+            value={fullName}
+            maxLength={100}
+            onChange={(e) => setFullName(e.target.value)}
+            placeholder="Nhập họ tên của bạn"
+          />
+        </div>
+
+        <div className="row g-2">
+          {items.map((item) => (
+            <div className="col-6 col-md-3" key={item.id}>
+              <label className="form-label small" htmlFor={`cf-qty-${item.id}`}>{item.name} ({item.unit})</label>
+              <input
+                id={`cf-qty-${item.id}`}
+                type="number"
+                inputMode="numeric"
+                className="form-control"
+                min={0}
+                step={1}
+                placeholder="0"
+                value={quantities[item.id] ?? ''}
+                onChange={(e) => setQuantities((q) => ({ ...q, [item.id]: e.target.value }))}
+              />
+            </div>
+          ))}
+        </div>
+
+        <div className="mt-3 p-2 bg-light rounded d-flex justify-content-between">
+          <span>Tổng số lượng: <strong>{liveQty}</strong></span>
+          <span>Thành tiền: <strong className="text-danger">{formatThousands(liveAmount)} đ</strong></span>
+        </div>
+
+        <div className="mt-3">
+          <label className="form-label" htmlFor="cf-note">Ghi chú</label>
+          <input
+            id="cf-note"
+            className="form-control"
+            value={note}
+            maxLength={300}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="VD: 15 bánh mặn - 10 bánh chay"
+          />
+        </div>
+
+        <div className="d-flex gap-2 mt-3">
+          <button type="button" className="btn btn-success flex-grow-1" onClick={handleSubmit} disabled={busy}>
+            {busy ? 'Đang gửi...' : editing === 'new' ? 'Đặt hàng' : 'Cập nhật đơn'}
+          </button>
+          {orders.length > 0 && (
+            <button type="button" className="btn btn-outline-secondary" onClick={backToList} disabled={busy}>
+              Quay lại
+            </button>
+          )}
+        </div>
       </div>
+    </div>
+  )
 
-      {msg && <div className="alert alert-success py-2">{msg}</div>}
-      {error && <div className="alert alert-danger py-2">{error}</div>}
+  // ───────────────────────── 1 thẻ đơn (trong danh sách) ─────────────────────────
+  const renderOrderCard = (o: SavedOrder, idx: number) => {
+    const amount = calcAmount(o.items)
+    const qrContent = `HD${o.id}`
+    const qrUrl = bank && !o.paid && amount > 0
+      ? `https://img.vietqr.io/image/${encodeURIComponent(bank.bankCode)}-${encodeURIComponent(bank.accountNo)}-compact2.jpg`
+        + `?amount=${amount}&addInfo=${encodeURIComponent(qrContent)}&accountName=${encodeURIComponent(bank.accountName)}`
+      : null
 
-      {/* 1. Ô nhập tên (bắt buộc) */}
-      <div className="mb-3">
-        <label className="form-label" htmlFor="cf-name">Họ tên <span className="text-danger">*</span></label>
-        <input
-          id="cf-name"
-          className="form-control"
-          value={fullName}
-          maxLength={100}
-          onChange={(e) => setFullName(e.target.value)}
-          placeholder="Nhập họ tên của bạn"
-          disabled={!!saved && saved.paid}
-        />
-      </div>
+    return (
+      <div className="card mb-3" key={o.id}>
+        <div className="card-body">
+          <div className="d-flex justify-content-between align-items-start">
+            <div className="fw-semibold">Đơn #{idx + 1} — {o.fullName}</div>
+            {o.paid && <span className="badge text-bg-success">✓ Đã thanh toán</span>}
+          </div>
 
-      {/* 2. Thông tin đơn đã đặt */}
-      {saved && (
-        <div className="card bg-light mb-2">
-          <div className="card-body py-2 px-3 small">
-            <div className="fw-semibold mb-1">Đơn đã đặt</div>
-            {saved.items.map((oi) => {
+          <div className="small mt-2">
+            {o.items.map((oi) => {
               const it = priceById.current[oi.itemId]
               if (!it) return null
               return (
@@ -273,97 +312,81 @@ export default function CustomerOrderFlow({
                 </span>
               )
             })}
-            <div className="mt-1">Tổng SL: <strong>{saved.items.reduce((s, i) => s + i.quantity, 0)}</strong> · Thành tiền: <strong>{formatThousands(savedAmount)} đ</strong></div>
-            {saved.note && <div className="text-muted mt-1">Ghi chú: {saved.note}</div>}
           </div>
-        </div>
-      )}
+          <div className="mt-1">
+            Tổng SL: <strong>{o.items.reduce((s, i) => s + i.quantity, 0)}</strong>
+            {' · '}Thành tiền: <strong>{formatThousands(amount)} đ</strong>
+          </div>
+          {o.note && <div className="text-muted small mt-1">Ghi chú: {o.note}</div>}
 
-      {/* 3. Nút Sửa/Xóa (hoặc "Thanh toán thành công") — căn phải */}
-      {saved && (
-        <div className="d-flex justify-content-end gap-2 mb-3">
-          {saved.paid ? (
-            <span className="badge text-bg-success fs-6 py-2 px-3">✓ Thanh toán thành công</span>
-          ) : (
+          {/* Đơn chưa thanh toán: cho Sửa/Xóa + QR. Đơn đã thanh toán: chỉ hiển thị. */}
+          {!o.paid && (
             <>
-              <button type="button" className="btn btn-sm btn-outline-primary" onClick={handleSubmit} disabled={busy || completed}>
-                Sửa
-              </button>
-              <button type="button" className="btn btn-sm btn-outline-danger" onClick={handleDelete} disabled={busy || completed}>
-                Xóa
-              </button>
+              <div className="d-flex justify-content-end gap-2 mt-2">
+                <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => startEdit(o)} disabled={busy || completed}>
+                  Sửa
+                </button>
+                <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => handleDelete(o.id)} disabled={busy || completed}>
+                  Xóa
+                </button>
+              </div>
+
+              {qrUrl && (
+                <div className="text-center border-top mt-3 pt-3">
+                  <h6>Quét QR để thanh toán <span className="text-danger">{formatThousands(amount)} đ</span></h6>
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={qrUrl} alt="Mã QR thanh toán" style={{ maxWidth: 220, width: '100%' }} />
+                  <div className="small mt-2">{bank!.bankName} — {bank!.accountNo} — {bank!.accountName}</div>
+                  <div className="small text-muted">Nội dung chuyển khoản: <strong>{qrContent}</strong></div>
+                  <div className="small text-muted mt-1">Màn hình sẽ tự báo khi thanh toán được xác nhận.</div>
+                </div>
+              )}
             </>
           )}
         </div>
-      )}
+      </div>
+    )
+  }
 
-      {/* 4-6. Phần đặt hàng: items + số lượng, tổng số & thành tiền, ghi chú */}
-      {formVisible ? (
-        <div className="card">
-          <div className="card-body">
-            <h6 className="card-title mb-3">{saved ? 'Sửa đơn hàng' : 'Đặt hàng'}</h6>
-            <div className="row g-2">
-              {items.map((item) => (
-                <div className="col-6 col-md-3" key={item.id}>
-                  <label className="form-label small" htmlFor={`cf-qty-${item.id}`}>{item.name} ({item.unit})</label>
-                  <input
-                    id={`cf-qty-${item.id}`}
-                    type="number"
-                    inputMode="numeric"
-                    className="form-control"
-                    min={0}
-                    step={1}
-                    placeholder="0"
-                    value={quantities[item.id] ?? ''}
-                    onChange={(e) => setQuantities((q) => ({ ...q, [item.id]: e.target.value }))}
-                  />
-                </div>
-              ))}
-            </div>
+  // ───────────────────────── Màn order ─────────────────────────
+  return (
+    <div className="mx-auto" style={{ maxWidth: 560 }}>
+      <div className="d-flex justify-content-between align-items-center mb-2">
+        <button
+          type="button"
+          className="btn btn-sm btn-link px-0"
+          onClick={() => { setStep('phone'); setOrders([]); setEditing(null); resetForm(); setError(''); setMsg('') }}
+        >
+          ← Đổi số điện thoại
+        </button>
+        <span className="small text-muted">SĐT: {phone.trim()}</span>
+      </div>
 
-            {/* 5. Tổng số & thành tiền */}
-            <div className="mt-3 p-2 bg-light rounded d-flex justify-content-between">
-              <span>Tổng số lượng: <strong>{liveQty}</strong></span>
-              <span>Thành tiền: <strong className="text-danger">{formatThousands(liveAmount)} đ</strong></span>
-            </div>
+      {msg && <div className="alert alert-success py-2">{msg}</div>}
+      {error && <div className="alert alert-danger py-2">{error}</div>}
 
-            {/* 6. Ghi chú */}
-            <div className="mt-3">
-              <label className="form-label" htmlFor="cf-note">Ghi chú</label>
-              <input
-                id="cf-note"
-                className="form-control"
-                value={note}
-                maxLength={300}
-                onChange={(e) => setNote(e.target.value)}
-                placeholder="VD: 15 bánh mặn - 10 bánh chay"
-              />
-            </div>
-
-            {/* Nút đặt (chỉ cho đơn MỚI — đơn đã có thì dùng nút "Sửa" ở trên) */}
-            {!saved && (
-              <button type="button" className="btn btn-success w-100 mt-3" onClick={handleSubmit} disabled={busy}>
-                {busy ? 'Đang gửi...' : 'Đặt hàng'}
-              </button>
-            )}
-          </div>
-        </div>
+      {editing !== null ? (
+        renderForm()
       ) : (
-        completed && !saved && <div className="alert alert-secondary">Đơn hàng đã chốt — không thể đặt thêm.</div>
-      )}
+        <>
+          {orders.length === 0 && completed && (
+            <div className="alert alert-secondary">Đơn hàng đã chốt — không thể đặt thêm.</div>
+          )}
 
-      {/* 7. Mã QR thanh toán — khi chủ đã cấu hình ngân hàng và đơn chưa thanh toán */}
-      {qrUrl && !saved!.paid && (
-        <div className="card mt-3">
-          <div className="card-body text-center">
-            <h6 className="card-title">Quét QR để thanh toán <span className="text-danger">{formatThousands(savedAmount)} đ</span></h6>
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={qrUrl} alt="Mã QR thanh toán" style={{ maxWidth: 240, width: '100%' }} />
-            <div className="small mt-2">{bank!.bankName} — {bank!.accountNo} — {bank!.accountName}</div>
-            <div className="small text-muted">Nội dung chuyển khoản: <strong>{qrContent}</strong></div>
-            <div className="small text-muted mt-1">Màn hình sẽ tự báo khi thanh toán được xác nhận.</div>
-          </div>
-        </div>
+          {orders.map((o, idx) => renderOrderCard(o, idx))}
+
+          {canCreate && (
+            <button type="button" className="btn btn-success w-100" onClick={startCreate} disabled={busy}>
+              {orders.length > 0 ? '➕ Tạo thêm đơn' : 'Đặt hàng'}
+            </button>
+          )}
+
+          {hasUnpaid && !completed && (
+            <div className="small text-muted mt-2 text-center">
+              Bạn cần thanh toán (hoặc nhờ chủ hủy) đơn chưa trả ở trên trước khi đặt đơn mới.
+            </div>
+          )}
+        </>
       )}
     </div>
   )

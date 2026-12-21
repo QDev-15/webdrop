@@ -61,6 +61,17 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ s
   const orderIdNum = parseInt(orderId, 10)
   if (!Number.isInteger(orderIdNum)) return NextResponse.json({ error: 'ID không hợp lệ' }, { status: 400 })
 
+  // CHỦ (đang đăng nhập) được "Hủy đơn" bất kỳ — kể cả khi hóa đơn đã chốt (sửa đơn đặt nhầm).
+  const session = await getHoangDungSession()
+  const invoiceOwner = await prisma.hoangDungInvoice.findUnique({ where: { publicSlug: slug }, select: { id: true } })
+  if (!invoiceOwner) return NextResponse.json({ error: 'Không tìm thấy hóa đơn' }, { status: 404 })
+  if (session) {
+    const del = await prisma.hoangDungOrder.deleteMany({ where: { id: orderIdNum, invoiceId: invoiceOwner.id } })
+    if (del.count === 0) return NextResponse.json({ error: 'Không tìm thấy mục cần xóa' }, { status: 404 })
+    return NextResponse.json({ ok: true })
+  }
+
+  // ── Khách (không đăng nhập): xác thực bằng SĐT khớp đơn, hoặc token sở hữu (tương thích cũ) ──
   const body = await req.json().catch(() => null) as Record<string, unknown> | null
   const token = typeof body?.token === 'string' ? body.token : ''
   const phoneRaw = typeof body?.phone === 'string' ? body.phone : ''

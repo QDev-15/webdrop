@@ -29,6 +29,7 @@ export default async function HoangDungOrderDetailPage({ params }: { params: Pro
   return (
     <OwnerDetailBoard
       invoice={{
+        id: invoice.id,
         publicSlug: invoice.publicSlug,
         title: invoice.title,
         completed: invoice.completed,

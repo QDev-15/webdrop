@@ -941,6 +941,7 @@ model HoangDungOrder {
   items     HoangDungOrderItem[]
 
   @@index([invoiceId])
+  @@index([invoiceId, phone])
   @@map("hoang_dung_orders")
   @@schema("webdrop")
 }

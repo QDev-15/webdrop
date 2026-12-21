@@ -21,21 +21,21 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ slu
   })
   if (!invoice) return NextResponse.json({ error: 'Không tìm thấy hóa đơn' }, { status: 404 })
 
-  const order = await prisma.hoangDungOrder.findFirst({
+  // 1 SĐT nay có thể có NHIỀU đơn (đã bỏ unique index) — trả về mảng, cũ→mới.
+  const orders = await prisma.hoangDungOrder.findMany({
     where: { invoiceId: invoice.id, phone },
+    orderBy: { createdAt: 'asc' },
     include: { items: true },
   })
 
   return NextResponse.json({
     completed: invoice.completed,
-    order: order
-      ? {
-          id: order.id,
-          fullName: order.fullName,
-          note: order.note,
-          paid: order.paid,
-          items: order.items.map((oi) => ({ itemId: oi.itemId, quantity: oi.quantity })),
-        }
-      : null,
+    orders: orders.map((order) => ({
+      id: order.id,
+      fullName: order.fullName,
+      note: order.note,
+      paid: order.paid,
+      items: order.items.map((oi) => ({ itemId: oi.itemId, quantity: oi.quantity })),
+    })),
   })
 }

@@ -151,7 +151,7 @@ function InvoiceList() {
   ))
 
   const renderStatus = (inv: InvoiceRow) => inv.completed
-    ? <span className="badge text-bg-success">Đã hoàn thành</span>
+    ? <span className="badge text-bg-success">Đã chốt</span>
     : <span className="badge text-bg-secondary">Đang nhận đơn</span>
 
   const renderPaid = (inv: InvoiceRow) => {
@@ -193,7 +193,7 @@ function InvoiceList() {
         className={`btn btn-sm ${inv.completed ? 'btn-outline-warning' : 'btn-success'}`}
         onClick={() => handleToggleComplete(inv)}
       >
-        {inv.completed ? 'Mở lại' : 'Hoàn thành'}
+        {inv.completed ? 'Mở lại' : 'Chốt đơn'}
       </button>
     </div>
   )

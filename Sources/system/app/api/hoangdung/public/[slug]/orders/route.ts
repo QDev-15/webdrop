@@ -24,40 +24,32 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ slu
   const invalidItem = result.data.items.find((it) => !validItemIds.has(it.itemId))
   if (invalidItem) return NextResponse.json({ error: 'Mặt hàng không hợp lệ' }, { status: 400 })
 
-  // Chặn trùng SĐT trong cùng 1 hóa đơn (1 số chỉ đặt 1 đơn). Kiểm trước cho thông báo
-  // thân thiện; unique index DB là lớp cuối chống race 2 request cùng lúc.
-  const dup = await prisma.hoangDungOrder.findFirst({
-    where: { invoiceId: invoice.id, phone: result.data.phone },
+  // 1 SĐT đặt được NHIỀU đơn, NHƯNG chỉ khi KHÔNG còn đơn nào chưa thanh toán: phải thanh
+  // toán xong (hoặc được chủ hủy) đơn hiện tại rồi mới đặt đơn mới. Tránh 1 người tạo nhiều
+  // đơn treo chưa trả tiền. (Đơn đã hủy = đã xóa nên không tính; đơn đã paid thì không chặn.)
+  const unpaid = await prisma.hoangDungOrder.findFirst({
+    where: { invoiceId: invoice.id, phone: result.data.phone, paid: false },
     select: { id: true },
   })
-  if (dup) {
+  if (unpaid) {
     return NextResponse.json(
-      { error: 'Số điện thoại này đã đặt đơn trong đợt này rồi. Muốn đổi, hãy xóa đơn cũ (nút ✕ ở dòng của bạn) rồi đặt lại.' },
+      { error: 'Bạn đang có 1 đơn chưa thanh toán. Hãy thanh toán (hoặc nhờ chủ hủy) đơn đó trước khi đặt đơn mới.' },
       { status: 409 }
     )
   }
 
   const token = generateOrderToken()
-  let order
-  try {
-    order = await prisma.hoangDungOrder.create({
-      data: {
-        invoiceId: invoice.id,
-        fullName: result.data.fullName,
-        phone: result.data.phone,
-        note: result.data.note,
-        tokenHash: hashOrderToken(token),
-        items: { create: result.data.items.map((it) => ({ itemId: it.itemId, quantity: it.quantity })) },
-      },
-      include: { items: true },
-    })
-  } catch (e) {
-    // Vi phạm unique (invoice_id, phone) do 2 request song song — coi như trùng SĐT.
-    if ((e as { code?: string }).code === 'P2002') {
-      return NextResponse.json({ error: 'Số điện thoại này đã đặt đơn trong đợt này rồi.' }, { status: 409 })
-    }
-    throw e
-  }
+  const order = await prisma.hoangDungOrder.create({
+    data: {
+      invoiceId: invoice.id,
+      fullName: result.data.fullName,
+      phone: result.data.phone,
+      note: result.data.note,
+      tokenHash: hashOrderToken(token),
+      items: { create: result.data.items.map((it) => ({ itemId: it.itemId, quantity: it.quantity })) },
+    },
+    include: { items: true },
+  })
 
   return NextResponse.json({
     order: {

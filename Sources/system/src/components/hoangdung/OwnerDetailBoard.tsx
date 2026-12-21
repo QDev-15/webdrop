@@ -23,6 +23,7 @@ export interface OwnerOrderRow {
 }
 
 export interface OwnerInvoiceData {
+  id: number
   publicSlug: string
   title: string
   completed: boolean
@@ -31,10 +32,11 @@ export interface OwnerInvoiceData {
 }
 
 // ─── Trang CHI TIẾT (chỉ chủ, route riêng owner-gated): xem toàn bộ đơn + tổng tiền +
-//     thanh toán. Giao dịch SePay hiện badge xanh "SePay + số tiền" (ẩn checkbox),
-//     còn lại tích tay bằng checkbox. ───
+//     thanh toán + HỦY đơn đặt nhầm + CHỐT đơn (khóa đặt thêm). Giao dịch SePay hiện badge
+//     xanh "SePay + số tiền" (ẩn checkbox), còn lại tích tay bằng checkbox. ───
 export default function OwnerDetailBoard({ invoice: initial }: { invoice: OwnerInvoiceData }) {
   const [invoice, setInvoice] = useState(initial)
+  const [busy, setBusy] = useState(false)
 
   const priceOf = useMemo(() => {
     const map: Record<number, number> = {}
@@ -83,6 +85,47 @@ export default function OwnerDetailBoard({ invoice: initial }: { invoice: OwnerI
     }
   }
 
+  // Hủy đơn đặt nhầm — xóa hẳn đơn con. Người đặt chỉ có thể tạo đơn mới (không khôi phục được).
+  async function handleCancelOrder(order: OwnerOrderRow) {
+    if (!window.confirm(`Hủy đơn của "${order.fullName}"? Người đặt sẽ phải tạo đơn mới nếu cần.`)) return
+    setBusy(true)
+    try {
+      const res = await fetch(`/api/hoangdung/public/${invoice.publicSlug}/orders/${order.id}`, { method: 'DELETE' })
+      if (res.ok) {
+        setInvoice((inv) => ({ ...inv, orders: inv.orders.filter((o) => o.id !== order.id) }))
+      } else {
+        const d = await res.json().catch(() => ({}))
+        alert(d.error || 'Không hủy được đơn')
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // Chốt / mở lại đơn lớn. Khi chốt (completed=true): khách không đặt thêm/sửa/xóa được.
+  async function handleToggleComplete() {
+    const next = !invoice.completed
+    if (!window.confirm(next
+      ? 'Chốt đơn? Sau khi chốt, khách sẽ KHÔNG đặt thêm hoặc sửa đơn được nữa.'
+      : 'Mở lại để khách tiếp tục đặt/sửa đơn?')) return
+    setBusy(true)
+    try {
+      const res = await fetch(`/api/hoangdung/invoices/${invoice.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ completed: next }),
+      })
+      if (res.ok) {
+        setInvoice((inv) => ({ ...inv, completed: next }))
+      } else {
+        const d = await res.json().catch(() => ({}))
+        alert(d.error || 'Không đổi được trạng thái')
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
   // Ô "Đã thanh toán": SePay → badge xanh + số tiền (ẩn checkbox); còn lại → checkbox tích tay.
   const renderPaidCell = (o: OwnerOrderRow) => {
     if (o.paidVia === 'sepay') {
@@ -107,15 +150,37 @@ export default function OwnerDetailBoard({ invoice: initial }: { invoice: OwnerI
     )
   }
 
+  const renderCancelBtn = (o: OwnerOrderRow) => (
+    <button
+      type="button"
+      className="btn btn-sm btn-outline-danger"
+      onClick={() => handleCancelOrder(o)}
+      disabled={busy}
+      title="Hủy đơn này"
+    >
+      Hủy
+    </button>
+  )
+
   return (
     <div className="container py-4" style={{ maxWidth: 1100 }}>
       <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
         <Link href="/hoangdung-tieuhoc-xuandinh" className="btn btn-sm btn-outline-secondary">
           ← Về danh sách hóa đơn
         </Link>
-        {invoice.completed
-          ? <span className="badge text-bg-success">Đã hoàn thành</span>
-          : <span className="badge text-bg-secondary">Đang nhận đơn</span>}
+        <div className="d-flex align-items-center gap-2">
+          {invoice.completed
+            ? <span className="badge text-bg-success">Đã chốt</span>
+            : <span className="badge text-bg-secondary">Đang nhận đơn</span>}
+          <button
+            type="button"
+            className={`btn btn-sm ${invoice.completed ? 'btn-outline-warning' : 'btn-success'}`}
+            onClick={handleToggleComplete}
+            disabled={busy}
+          >
+            {invoice.completed ? 'Mở lại' : 'Chốt đơn'}
+          </button>
+        </div>
       </div>
 
       <h1 className="text-center fw-bold text-danger mb-1 h3">{invoice.title}</h1>
@@ -127,6 +192,12 @@ export default function OwnerDetailBoard({ invoice: initial }: { invoice: OwnerI
         ))}
       </p>
 
+      {invoice.completed && (
+        <div className="alert alert-success text-center py-2" role="alert">
+          ✅ Đơn hàng đã <strong>chốt</strong> — khách không thể đặt/sửa thêm. Bấm "Mở lại" nếu muốn nhận tiếp.
+        </div>
+      )}
+
       {/* Desktop: bảng */}
       <div className="table-responsive d-none d-lg-block">
         <table className="table table-bordered bg-white align-middle">
@@ -135,16 +206,17 @@ export default function OwnerDetailBoard({ invoice: initial }: { invoice: OwnerI
               <th style={{ width: 50 }}>STT</th>
               <th>Họ Tên</th>
               {invoice.items.map((item) => (
-                <th key={item.id} style={{ minWidth: 90 }}>{item.name} ({item.unit})</th>
+                <th key={item.id} style={{ minWidth: 80 }}>{item.name} ({item.unit})</th>
               ))}
               <th style={{ minWidth: 110 }}>Tổng tiền</th>
               <th>Ghi chú</th>
               <th style={{ width: 150 }}>Đã thanh toán</th>
+              <th style={{ width: 80 }}>Hủy đơn</th>
             </tr>
           </thead>
           <tbody>
             {invoice.orders.length === 0 && (
-              <tr><td colSpan={invoice.items.length + 5} className="text-center text-muted py-3">Chưa có ai đặt hàng</td></tr>
+              <tr><td colSpan={invoice.items.length + 6} className="text-center text-muted py-3">Chưa có ai đặt hàng</td></tr>
             )}
             {invoice.orders.map((o, idx) => (
               <tr key={o.id}>
@@ -159,6 +231,7 @@ export default function OwnerDetailBoard({ invoice: initial }: { invoice: OwnerI
                 <td className="text-end fw-semibold">{formatThousands(orderTotal(o))} đ</td>
                 <td>{o.note}</td>
                 <td className="text-center">{renderPaidCell(o)}</td>
+                <td className="text-center">{renderCancelBtn(o)}</td>
               </tr>
             ))}
           </tbody>
@@ -171,6 +244,7 @@ export default function OwnerDetailBoard({ invoice: initial }: { invoice: OwnerI
               <td className="text-end">{formatThousands(grandTotal)} đ</td>
               <td></td>
               <td className="text-center">{paidCount}/{invoice.orders.length}</td>
+              <td></td>
             </tr>
           </tfoot>
         </table>
@@ -187,7 +261,10 @@ export default function OwnerDetailBoard({ invoice: initial }: { invoice: OwnerI
                   <div className="fw-semibold">{idx + 1}. {o.fullName}</div>
                   {o.phone && <div className="small text-muted">{o.phone}</div>}
                 </div>
-                <div className="flex-shrink-0">{renderPaidCell(o)}</div>
+                <div className="flex-shrink-0 d-flex flex-column align-items-end gap-1">
+                  {renderPaidCell(o)}
+                  {renderCancelBtn(o)}
+                </div>
               </div>
               <div className="small mt-1">
                 {invoice.items.map((item) => {
