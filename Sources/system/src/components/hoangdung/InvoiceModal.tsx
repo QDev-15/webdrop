@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { HOANGDUNG_MAX_PRICE } from '@/lib/hoangdungValidation'
 
 export interface HoangDungInvoiceItemForm {
   id?: number
@@ -33,6 +34,10 @@ function itemAmount(item: HoangDungInvoiceItemForm): number {
   return parseThousands(item.unitPriceText) * (parseInt(item.targetQuantityText, 10) || 0)
 }
 
+function displayPrice(digitsOnly: string): string {
+  return digitsOnly === '' ? '' : formatThousands(parseThousands(digitsOnly))
+}
+
 export default function InvoiceModal({
   initial,
   onClose,
@@ -45,6 +50,7 @@ export default function InvoiceModal({
   const [form, setForm] = useState<HoangDungInvoiceForm>(initial ?? EMPTY_FORM)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
+  const priceRefs = useRef<Record<number, HTMLInputElement | null>>({})
 
   useEffect(() => {
     setForm(initial ?? EMPTY_FORM)
@@ -59,6 +65,28 @@ export default function InvoiceModal({
       ...f,
       items: f.items.map((it, i) => (i === index ? { ...it, ...patch } : it)),
     }))
+  }
+
+  function handlePriceChange(index: number, e: React.ChangeEvent<HTMLInputElement>) {
+    const input = e.target
+    const raw = input.value
+    const cursor = input.selectionStart ?? raw.length
+    const digitsBeforeCursor = raw.slice(0, cursor).replace(/[^\d]/g, '').length
+    const digitsOnly = raw.replace(/[^\d]/g, '').slice(0, 10)
+    updateItem(index, { unitPriceText: digitsOnly })
+
+    requestAnimationFrame(() => {
+      const el = priceRefs.current[index]
+      if (!el) return
+      const formatted = displayPrice(digitsOnly)
+      let seen = 0
+      let pos = 0
+      while (pos < formatted.length && seen < digitsBeforeCursor) {
+        if (formatted[pos] !== '.') seen++
+        pos++
+      }
+      el.setSelectionRange(pos, pos)
+    })
   }
 
   function addItem() {
@@ -89,6 +117,10 @@ export default function InvoiceModal({
       if (!it.name.trim()) return setError(`Mặt hàng #${i + 1}: vui lòng nhập tên`)
       if (!it.unit.trim()) return setError(`Mặt hàng #${i + 1}: vui lòng nhập đơn vị`)
       if (it.unit.trim().length > 10) return setError(`Mặt hàng #${i + 1}: đơn vị tối đa 10 ký tự`)
+      const unitPrice = parseThousands(it.unitPriceText)
+      if (unitPrice > HOANGDUNG_MAX_PRICE) {
+        return setError(`Mặt hàng #${i + 1}: đơn giá vượt quá giới hạn cho phép (tối đa ${formatThousands(HOANGDUNG_MAX_PRICE)} đ)`)
+      }
       const targetQuantity = parseInt(it.targetQuantityText, 10)
       if (!Number.isInteger(targetQuantity) || targetQuantity < 1) {
         return setError(`Mặt hàng #${i + 1}: tổng số lượng phải từ 1 trở lên`)
@@ -97,7 +129,7 @@ export default function InvoiceModal({
         id: it.id,
         name: it.name.trim(),
         unit: it.unit.trim(),
-        unitPrice: parseThousands(it.unitPriceText),
+        unitPrice,
         targetQuantity,
       })
     }
@@ -173,10 +205,11 @@ export default function InvoiceModal({
                     <div className="input-group">
                       <input
                         id={`item-price-${index}`}
+                        ref={(el) => { priceRefs.current[index] = el }}
                         className="form-control text-end"
                         inputMode="numeric"
-                        value={formatThousands(parseThousands(item.unitPriceText))}
-                        onChange={(e) => updateItem(index, { unitPriceText: e.target.value })}
+                        value={displayPrice(item.unitPriceText)}
+                        onChange={(e) => handlePriceChange(index, e)}
                         placeholder="0"
                         required
                       />
