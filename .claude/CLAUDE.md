@@ -256,6 +256,16 @@ VPS AZDIGI Linux
 
 ## 📝 GHI CHÚ KỸ THUẬT
 
+### Tính năng "Hóa đơn bánh chưng Tết" — `Sources/system` (2026-12-21)
+
+Tính năng cá nhân độc lập, không liên quan nghiệp vụ webdrop.store, sống trong cùng Next.js app (`Sources/system`) theo đúng pattern của `app/facebook/`, `app/docscanner/` (route ngoài mọi route group, không có NavBar/Footer). 2 route: `/hoangdung-tieuhoc-xuandinh` (trang quản lý, gate đăng nhập riêng — tài khoản mặc định `hoangdung`/`123456`, đổi được qua bảng `hoang_dung_admins`) và `/hoangdung/[id]` (trang order công khai, không cần đăng nhập, link lấy qua nút "Copy link" ở trang quản lý).
+
+**Hoàn toàn tách biệt khỏi mọi hệ auth/schema hiện có** — không đụng `User`/`CustomerAccount`/`Order`: 3 bảng mới `hoang_dung_admins`/`hoang_dung_invoices`/`hoang_dung_orders` (schema `webdrop`, thêm qua `prisma/migration_20261221_hoangdung_tet.sql` áp dụng thủ công qua `DIRECT_URL` — đúng quy trình bắt buộc của DB này, xem mục Hạ tầng), session riêng `hd_session` (`src/lib/hoangdungAuth.ts`, cùng công thức HMAC/scrypt với `wd_session` nhưng cookie/secret-payload tách biệt), validate riêng `src/lib/hoangdungValidation.ts`. API `app/api/hoangdung/{login,logout,invoices,invoices/[id]}` (gate `hd_session`) + `app/api/hoangdung/public/[id]/{,orders,orders/[orderId]}` (không gate — public). UI: `src/components/hoangdung/{HoangDungApp,InvoiceModal,OrderBoard}.tsx`.
+
+**⚠️ Bug pattern phát hiện (Next.js 16.2.6 App Router)**: folder route dạng ghép literal+dynamic trong CÙNG 1 segment ở cấp PAGE (vd `app/hoangdung-[id]/page.tsx`, khác với route handler `[id]` thuần) build thành công, xuất hiện đúng trong `app-paths-manifest.json`, nhưng `routes-manifest.json` (dùng để khớp request thật lúc `next start`) sinh **regex sai hoàn toàn** — mất tiền tố literal (`^/([^/]+?)(?:/)?$` thay vì đúng ra phải có `hoangdung\-`), và bị xếp nhầm vào mảng `staticRoutes` thay vì `dynamicRoutes`. Hậu quả: trang luôn trả 404 thật ở production dù dữ liệu tồn tại (dev-server có thể không lộ bug này vì cơ chế resolve khác). **Verify bằng cách đọc trực tiếp `.next/routes-manifest.json`, không chỉ tin `next build` log**. Đã né bằng cách đổi sang 2 segment chuẩn phân cách `/` (`app/hoangdung/[id]/`, giống `/cv/[slug]` đã dùng ổn định) — **tránh hẳn pattern ghép literal+bracket trong 1 folder cho mọi route PAGE mới sau này**, kể cả khi Next.js hỗ trợ cú pháp này về mặt tài liệu (`is-dynamic.js`/`route-regex.js` có xử lý prefix/suffix) — hỗ trợ cú pháp không đồng nghĩa route-regex sinh ra đúng ở mọi phiên bản.
+
+Trang order (`/hoangdung/[id]`) bắt buộc `export const dynamic = 'force-dynamic'` — đọc DB trực tiếp qua Prisma (không qua `fetch()`) nên Next không tự nhận diện là "cần render động", mặc định có thể coi là static và cache HTML cũ (dữ liệu đặt hàng đổi liên tục, không được cache).
+
 ### Routing case-insensitive — `Sources/system` (2026-10-17)
 
 Next.js App Router so khớp route theo tên thư mục trên đĩa — phân biệt hoa/thường theo thiết kế. Trên Windows dev không lộ bug vì filesystem Windows không phân biệt hoa/thường, nhưng **production chạy VPS Linux (AZDIGI) thì có** — gõ sai case (`/Blog`, `/Admin`...) sẽ 404 thật trên site live. Đã fix 2 lớp, cả 2 đều **bắt buộc duy trì khi thêm route/slug mới**:

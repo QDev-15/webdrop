@@ -865,3 +865,44 @@ enum DiscountType {
 
   @@schema("webdrop")
 }
+
+// ─── Tính năng độc lập "Hóa đơn bánh chưng Tết" — route /hoangdung-tieuhoc-xuandinh
+// Hoàn toàn tách biệt khỏi User/CustomerAccount/Order — 1 tài khoản quản trị riêng,
+// không liên quan nghiệp vụ webdrop.store. Xem CLAUDE.md mục Ghi chú kỹ thuật.
+model HoangDungAdmin {
+  id        Int      @id @default(autoincrement())
+  username  String   @unique
+  password  String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("hoang_dung_admins")
+  @@schema("webdrop")
+}
+
+model HoangDungInvoice {
+  id            Int      @id @default(autoincrement())
+  title         String
+  unitPrice     Int      @map("unit_price")
+  unit          String
+  totalQuantity Int      @map("total_quantity")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+  orders        HoangDungOrder[]
+
+  @@map("hoang_dung_invoices")
+  @@schema("webdrop")
+}
+
+model HoangDungOrder {
+  id        Int              @id @default(autoincrement())
+  invoiceId Int              @map("invoice_id")
+  fullName  String           @map("full_name")
+  quantity  Int
+  note      String?
+  createdAt DateTime         @default(now()) @map("created_at")
+  invoice   HoangDungInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([invoiceId])
+  @@map("hoang_dung_orders")
+  @@schema("webdrop")
+}
