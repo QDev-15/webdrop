@@ -41,11 +41,11 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
         if (typeof it.id === 'number' && existingIds.has(it.id)) {
           await tx.hoangDungInvoiceItem.update({
             where: { id: it.id },
-            data: { name: it.name, unitPrice: it.unitPrice, unit: it.unit, targetQuantity: it.targetQuantity, sortOrder: index },
+            data: { name: it.name, unitPrice: it.unitPrice, unit: it.unit, sortOrder: index },
           })
         } else {
           await tx.hoangDungInvoiceItem.create({
-            data: { invoiceId, name: it.name, unitPrice: it.unitPrice, unit: it.unit, targetQuantity: it.targetQuantity, sortOrder: index },
+            data: { invoiceId, name: it.name, unitPrice: it.unitPrice, unit: it.unit, sortOrder: index },
           })
         }
       }
@@ -68,5 +68,28 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     }
     console.error('[hoangdung] PUT invoice failed:', err)
     return NextResponse.json({ error: 'Có lỗi xảy ra, vui lòng thử lại' }, { status: 500 })
+  }
+}
+
+// Đổi trạng thái hoàn thành của hóa đơn (kết thúc / mở lại 1 chuyến hàng).
+export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const session = await getHoangDungSession()
+  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const { id } = await params
+  const invoiceId = parseInt(id, 10)
+  if (!Number.isInteger(invoiceId)) return NextResponse.json({ error: 'ID không hợp lệ' }, { status: 400 })
+
+  const body = await req.json().catch(() => null)
+  const completed = (body as Record<string, unknown> | null)?.completed
+  if (typeof completed !== 'boolean') {
+    return NextResponse.json({ error: 'Giá trị trạng thái không hợp lệ' }, { status: 400 })
+  }
+
+  try {
+    await prisma.hoangDungInvoice.update({ where: { id: invoiceId }, data: { completed } })
+    return NextResponse.json({ ok: true, completed })
+  } catch {
+    return NextResponse.json({ error: 'Không tìm thấy hóa đơn' }, { status: 404 })
   }
 }

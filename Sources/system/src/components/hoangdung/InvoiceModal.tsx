@@ -8,7 +8,6 @@ export interface HoangDungInvoiceItemForm {
   name: string
   unitPriceText: string
   unit: string
-  targetQuantityText: string
 }
 
 export interface HoangDungInvoiceForm {
@@ -17,7 +16,7 @@ export interface HoangDungInvoiceForm {
   items: HoangDungInvoiceItemForm[]
 }
 
-const EMPTY_ITEM: HoangDungInvoiceItemForm = { name: '', unitPriceText: '', unit: '', targetQuantityText: '1' }
+const EMPTY_ITEM: HoangDungInvoiceItemForm = { name: '', unitPriceText: '', unit: '' }
 const EMPTY_FORM: HoangDungInvoiceForm = { title: '', items: [{ ...EMPTY_ITEM }] }
 
 function formatThousands(n: number): string {
@@ -28,10 +27,6 @@ function formatThousands(n: number): string {
 function parseThousands(s: string): number {
   const digits = s.replace(/[^\d]/g, '')
   return digits ? parseInt(digits, 10) : 0
-}
-
-function itemAmount(item: HoangDungInvoiceItemForm): number {
-  return parseThousands(item.unitPriceText) * (parseInt(item.targetQuantityText, 10) || 0)
 }
 
 function displayPrice(digitsOnly: string): string {
@@ -58,7 +53,6 @@ export default function InvoiceModal({
   }, [initial])
 
   const isEdit = typeof form.id === 'number'
-  const totalAmount = form.items.reduce((sum, it) => sum + itemAmount(it), 0)
 
   function updateItem(index: number, patch: Partial<HoangDungInvoiceItemForm>) {
     setForm((f) => ({
@@ -121,16 +115,11 @@ export default function InvoiceModal({
       if (unitPrice > HOANGDUNG_MAX_PRICE) {
         return setError(`Mặt hàng #${i + 1}: đơn giá vượt quá giới hạn cho phép (tối đa ${formatThousands(HOANGDUNG_MAX_PRICE)} đ)`)
       }
-      const targetQuantity = parseInt(it.targetQuantityText, 10)
-      if (!Number.isInteger(targetQuantity) || targetQuantity < 1) {
-        return setError(`Mặt hàng #${i + 1}: tổng số lượng phải từ 1 trở lên`)
-      }
       items.push({
         id: it.id,
         name: it.name.trim(),
         unit: it.unit.trim(),
         unitPrice,
-        targetQuantity,
       })
     }
 
@@ -186,9 +175,10 @@ export default function InvoiceModal({
               </div>
 
               <label className="form-label">Mặt hàng</label>
+              <p className="text-muted small mb-2">Số lượng &amp; thành tiền sẽ tự tính theo các đơn khách đặt — không cần nhập ở đây.</p>
               {form.items.map((item, index) => (
                 <div className="row g-2 align-items-end mb-2 border rounded p-2 mx-0" key={index}>
-                  <div className="col-md-4">
+                  <div className="col-md-5">
                     <label className="form-label small text-muted" htmlFor={`item-name-${index}`}>Tên mặt hàng</label>
                     <input
                       id={`item-name-${index}`}
@@ -200,7 +190,7 @@ export default function InvoiceModal({
                       required
                     />
                   </div>
-                  <div className="col-md-3">
+                  <div className="col-md-4">
                     <label className="form-label small text-muted" htmlFor={`item-price-${index}`}>Đơn giá</label>
                     <div className="input-group">
                       <input
@@ -228,19 +218,6 @@ export default function InvoiceModal({
                       required
                     />
                   </div>
-                  <div className="col-md-2">
-                    <label className="form-label small text-muted" htmlFor={`item-qty-${index}`}>Tổng số lượng</label>
-                    <input
-                      id={`item-qty-${index}`}
-                      type="number"
-                      className="form-control"
-                      min={1}
-                      step={1}
-                      value={item.targetQuantityText}
-                      onChange={(e) => updateItem(index, { targetQuantityText: e.target.value })}
-                      required
-                    />
-                  </div>
                   <div className="col-md-1 d-flex justify-content-center">
                     <button
                       type="button"
@@ -252,25 +229,12 @@ export default function InvoiceModal({
                       ✕
                     </button>
                   </div>
-                  <div className="col-12 text-end text-muted small">
-                    Thành tiền: {formatThousands(itemAmount(item))} đ
-                  </div>
                 </div>
               ))}
 
-              <button type="button" className="btn btn-sm btn-outline-success mb-3" onClick={addItem}>
+              <button type="button" className="btn btn-sm btn-outline-success" onClick={addItem}>
                 + Thêm mặt hàng
               </button>
-
-              <div className="mb-1">
-                <label className="form-label">Tổng thành tiền</label>
-                <input
-                  className="form-control fw-bold"
-                  value={`${formatThousands(totalAmount)} đ`}
-                  disabled
-                  readOnly
-                />
-              </div>
             </div>
             <div className="modal-footer">
               <button type="button" className="btn btn-outline-secondary" onClick={onClose}>Hủy</button>

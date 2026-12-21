@@ -1,28 +1,120 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { verifyOrderToken } from '@/lib/hoangdungAuth'
+import { verifyOrderToken, getHoangDungSession } from '@/lib/hoangdungAuth'
+import { validateHoangDungOrderInput, canonicalHoangDungPhone } from '@/lib/hoangdungValidation'
 
-export async function DELETE(req: NextRequest, { params }: { params: Promise<{ slug: string; orderId: string }> }) {
+// Sửa đơn — xác thực bằng SĐT (credential của khách trong flow mới): phải gửi đúng SĐT
+// khớp với đơn. Thay toàn bộ order_items theo payload mới. Chặn khi hóa đơn đã hoàn thành.
+export async function PUT(req: NextRequest, { params }: { params: Promise<{ slug: string; orderId: string }> }) {
   const { slug, orderId } = await params
   const orderIdNum = parseInt(orderId, 10)
   if (!Number.isInteger(orderIdNum)) return NextResponse.json({ error: 'ID không hợp lệ' }, { status: 400 })
 
   const body = await req.json().catch(() => null)
-  const token = typeof (body as Record<string, unknown> | null)?.token === 'string' ? (body as Record<string, string>).token : ''
-  if (!token) return NextResponse.json({ error: 'Thiếu mã xác thực' }, { status: 400 })
+  const result = validateHoangDungOrderInput(body) // yêu cầu phone + fullName + items hợp lệ
+  if (!result.ok) return NextResponse.json({ error: result.error }, { status: 400 })
+
+  const invoice = await prisma.hoangDungInvoice.findUnique({
+    where: { publicSlug: slug },
+    select: { id: true, completed: true, items: { select: { id: true } } },
+  })
+  if (!invoice) return NextResponse.json({ error: 'Không tìm thấy hóa đơn' }, { status: 404 })
+  if (invoice.completed) return NextResponse.json({ error: 'Đơn hàng đã hoàn thành — không thể chỉnh sửa' }, { status: 403 })
+
+  const order = await prisma.hoangDungOrder.findFirst({ where: { id: orderIdNum, invoiceId: invoice.id } })
+  if (!order) return NextResponse.json({ error: 'Không tìm thấy đơn' }, { status: 404 })
+  if (!order.phone || order.phone !== result.data.phone) {
+    return NextResponse.json({ error: 'Số điện thoại không khớp với đơn này' }, { status: 403 })
+  }
+
+  const validItemIds = new Set(invoice.items.map((it) => it.id))
+  if (result.data.items.some((it) => !validItemIds.has(it.itemId))) {
+    return NextResponse.json({ error: 'Mặt hàng không hợp lệ' }, { status: 400 })
+  }
+
+  const updated = await prisma.$transaction(async (tx) => {
+    await tx.hoangDungOrder.update({
+      where: { id: orderIdNum },
+      data: { fullName: result.data.fullName, note: result.data.note },
+    })
+    await tx.hoangDungOrderItem.deleteMany({ where: { orderId: orderIdNum } })
+    for (const it of result.data.items) {
+      await tx.hoangDungOrderItem.create({ data: { orderId: orderIdNum, itemId: it.itemId, quantity: it.quantity } })
+    }
+    return tx.hoangDungOrder.findUnique({ where: { id: orderIdNum }, include: { items: true } })
+  })
+
+  return NextResponse.json({
+    order: {
+      id: updated!.id,
+      fullName: updated!.fullName,
+      note: updated!.note,
+      paid: updated!.paid,
+      items: updated!.items.map((oi) => ({ itemId: oi.itemId, quantity: oi.quantity })),
+    },
+  })
+}
+
+// Xóa đơn — khách xác thực bằng SĐT khớp đơn (flow mới), hoặc token sở hữu (tương thích cũ).
+export async function DELETE(req: NextRequest, { params }: { params: Promise<{ slug: string; orderId: string }> }) {
+  const { slug, orderId } = await params
+  const orderIdNum = parseInt(orderId, 10)
+  if (!Number.isInteger(orderIdNum)) return NextResponse.json({ error: 'ID không hợp lệ' }, { status: 400 })
+
+  const body = await req.json().catch(() => null) as Record<string, unknown> | null
+  const token = typeof body?.token === 'string' ? body.token : ''
+  const phoneRaw = typeof body?.phone === 'string' ? body.phone : ''
+  if (!token && !phoneRaw) return NextResponse.json({ error: 'Thiếu thông tin xác thực' }, { status: 400 })
 
   const invoice = await prisma.hoangDungInvoice.findUnique({ where: { publicSlug: slug } })
   if (!invoice) return NextResponse.json({ error: 'Không tìm thấy hóa đơn' }, { status: 404 })
+  if (invoice.completed) return NextResponse.json({ error: 'Đơn hàng đã hoàn thành — không thể chỉnh sửa' }, { status: 403 })
 
   const order = await prisma.hoangDungOrder.findFirst({ where: { id: orderIdNum, invoiceId: invoice.id } })
   if (!order) return NextResponse.json({ error: 'Không tìm thấy mục cần xóa' }, { status: 404 })
 
-  if (!verifyOrderToken(token, order.tokenHash)) {
-    return NextResponse.json({ error: 'Bạn chỉ có thể xóa dòng đặt hàng của chính mình' }, { status: 403 })
+  const okByToken = token ? verifyOrderToken(token, order.tokenHash) : false
+  const okByPhone = phoneRaw && order.phone ? canonicalHoangDungPhone(phoneRaw) === order.phone : false
+  if (!okByToken && !okByPhone) {
+    return NextResponse.json({ error: 'Xác thực không hợp lệ — không thể xóa đơn này' }, { status: 403 })
   }
 
-  // deleteMany thay vì delete: không ném lỗi nếu đã bị xóa bởi 1 request khác chạy
-  // song song (double-click, 2 tab) — vừa xác thực token xong thì bản ghi biến mất.
+  // deleteMany thay vì delete: không ném lỗi nếu đã bị xóa bởi 1 request khác chạy song song.
   await prisma.hoangDungOrder.deleteMany({ where: { id: orderIdNum } })
   return NextResponse.json({ ok: true })
+}
+
+// Đánh dấu đơn con đã/chưa thanh toán — CHỈ chủ (đang đăng nhập hd_session), không cần
+// token/SĐT. Cho phép cả khi hóa đơn đã hoàn thành (đối soát tiền thường sau khi chốt).
+export async function PATCH(req: NextRequest, { params }: { params: Promise<{ slug: string; orderId: string }> }) {
+  const session = await getHoangDungSession()
+  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const { slug, orderId } = await params
+  const orderIdNum = parseInt(orderId, 10)
+  if (!Number.isInteger(orderIdNum)) return NextResponse.json({ error: 'ID không hợp lệ' }, { status: 400 })
+
+  const body = await req.json().catch(() => null)
+  const paid = (body as Record<string, unknown> | null)?.paid
+  if (typeof paid !== 'boolean') return NextResponse.json({ error: 'Giá trị không hợp lệ' }, { status: 400 })
+
+  const invoice = await prisma.hoangDungInvoice.findUnique({ where: { publicSlug: slug }, select: { id: true } })
+  if (!invoice) return NextResponse.json({ error: 'Không tìm thấy hóa đơn' }, { status: 404 })
+
+  // Tích tay = nguồn 'manual'. KHÔNG cho ghi đè giao dịch đã thanh toán qua SePay
+  // (tránh làm sai đối soát tự động) — chỉ webhook SePay mới đặt paid_via='sepay'.
+  const existing = await prisma.hoangDungOrder.findFirst({
+    where: { id: orderIdNum, invoiceId: invoice.id },
+    select: { id: true, paidVia: true },
+  })
+  if (!existing) return NextResponse.json({ error: 'Không tìm thấy đơn' }, { status: 404 })
+  if (existing.paidVia === 'sepay') {
+    return NextResponse.json({ error: 'Giao dịch đã thanh toán qua SePay — không thể sửa tay' }, { status: 409 })
+  }
+
+  await prisma.hoangDungOrder.update({
+    where: { id: existing.id },
+    data: { paid, paidVia: paid ? 'manual' : null, paidAmount: null },
+  })
+  return NextResponse.json({ ok: true, paid })
 }

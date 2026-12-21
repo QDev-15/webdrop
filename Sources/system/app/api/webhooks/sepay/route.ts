@@ -20,6 +20,44 @@ function extractOrderCode(content: string): string | null {
   return m ? m[0].toUpperCase() : null
 }
 
+// Parse mã đơn BÁNH CHƯNG TẾT — dạng HD{id} (vd "HD123"), id là số nguyên dương.
+// Tách biệt hoàn toàn với WD; mã QR của tính năng bánh chưng nhúng nội dung "HD{orderId}".
+function extractHoangDungOrderId(content: string): number | null {
+  const m = content.match(/HD-?(\d{1,12})/i)
+  if (!m) return null
+  const id = parseInt(m[1], 10)
+  return Number.isInteger(id) && id > 0 ? id : null
+}
+
+// Xử lý thanh toán cho 1 đơn bánh chưng Tết. Nhánh ĐỘC LẬP với luồng WD — không đụng
+// bảng Order / confirmOrderPayment của webdrop.store. Idempotent, có kiểm số tiền.
+async function handleHoangDungSepay(orderId: number, transferAmount: number): Promise<NextResponse> {
+  const order = await prisma.hoangDungOrder.findUnique({
+    where: { id: orderId },
+    include: { items: true, invoice: { include: { items: { select: { id: true, unitPrice: true } } } } },
+  })
+  if (!order) return skip()
+  if (order.paid) return skip() // đã thanh toán (tích tay hoặc SePay trước đó) — bỏ qua
+
+  // Số tiền kỳ vọng = Σ (số lượng × đơn giá) các mặt hàng của đơn
+  const priceOf: Record<number, number> = {}
+  for (const it of order.invoice.items) priceOf[it.id] = it.unitPrice
+  const expected = order.items.reduce((s, oi) => s + oi.quantity * (priceOf[oi.itemId] ?? 0), 0)
+
+  // Cho phép sai lệch tối đa 1000đ (phí). Nếu không tính được tổng (>0) thì vẫn ghi nhận.
+  if (expected > 0 && transferAmount < expected - 1000) {
+    console.warn(`[sepay] Đơn bánh chưng HD${orderId}: thiếu tiền (nhận ${transferAmount}, cần ${expected})`)
+    return skip()
+  }
+
+  await prisma.hoangDungOrder.update({
+    where: { id: orderId },
+    data: { paid: true, paidVia: 'sepay', paidAmount: Math.trunc(transferAmount) },
+  })
+  console.log(`[sepay] Đơn bánh chưng HD${orderId} đã thanh toán (${transferAmount}đ)`)
+  return ok()
+}
+
 export async function POST(req: NextRequest) {
   // 1. Xác thực API Key — Sepay gửi dạng "Apikey XXXX"
   const authHeader = req.headers.get('authorization') ?? ''
@@ -45,7 +83,15 @@ export async function POST(req: NextRequest) {
 
   // 3. Tìm mã đơn trong nội dung chuyển khoản
   const orderCode = extractOrderCode(content)
-  if (!orderCode) return skip()
+
+  // 3b. Không phải mã WD → thử mã HD (đơn bánh chưng Tết). Tạm thời cả 2 tính năng dùng
+  //     CHUNG endpoint webhook này (cùng 1 tài khoản SePay), phân biệt bằng tiền tố mã.
+  //     SePay gửi MỌI giao dịch của tài khoản tới đây nên phải tự lọc theo tiền tố.
+  if (!orderCode) {
+    const hdOrderId = extractHoangDungOrderId(content)
+    if (hdOrderId !== null) return handleHoangDungSepay(hdOrderId, transferAmount)
+    return skip()
+  }
 
   // 4. Tìm đơn hàng (chỉ để kiểm tra tồn tại + số tiền — confirmOrderPayment tự query lại)
   const order = await prisma.order.findUnique({ where: { code: orderCode } })

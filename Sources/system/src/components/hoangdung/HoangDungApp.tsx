@@ -1,15 +1,16 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import InvoiceModal, { HoangDungInvoiceForm } from './InvoiceModal'
+import ProfilePanel from './ProfilePanel'
 
 interface InvoiceItemRow {
   id: number
   name: string
   unitPrice: number
   unit: string
-  targetQuantity: number
+  orderedQuantity: number
   amount: number
 }
 
@@ -17,8 +18,10 @@ interface InvoiceRow {
   id: number
   publicSlug: string
   title: string
+  completed: boolean
   items: InvoiceItemRow[]
   totalAmount: number
+  paidAmount: number
   orderCount: number
 }
 
@@ -95,7 +98,7 @@ function LoginForm() {
   )
 }
 
-function Dashboard() {
+function InvoiceList() {
   const router = useRouter()
   const [invoices, setInvoices] = useState<InvoiceRow[] | null>(null)
   const [modalInitial, setModalInitial] = useState<HoangDungInvoiceForm | null | undefined>(undefined)
@@ -113,9 +116,21 @@ function Dashboard() {
 
   useEffect(() => { loadInvoices() }, [])
 
-  async function handleLogout() {
-    await fetch('/api/hoangdung/logout', { method: 'POST' })
-    router.refresh()
+  async function handleToggleComplete(inv: InvoiceRow) {
+    const next = !inv.completed
+    const msg = next
+      ? `Đánh dấu "${inv.title}" là ĐÃ HOÀN THÀNH? Khách sẽ không thể đặt hoặc sửa đơn trong hóa đơn này nữa.`
+      : `Mở lại "${inv.title}" để tiếp tục nhận đơn?`
+    if (!window.confirm(msg)) return
+    const res = await fetch(`/api/hoangdung/invoices/${inv.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ completed: next }),
+    })
+    if (res.status === 401) { router.refresh(); return }
+    if (res.ok) {
+      setInvoices((list) => list?.map((i) => (i.id === inv.id ? { ...i, completed: next } : i)) ?? list)
+    }
   }
 
   function handleCopyLink(inv: InvoiceRow) {
@@ -128,80 +143,135 @@ function Dashboard() {
     })
   }
 
-  return (
-    <div className="container py-4" style={{ maxWidth: 1200 }}>
-      <div className="d-flex justify-content-between align-items-center mb-4">
-        <h1 className="h4 mb-0">🧧 Quản lý hóa đơn — Hoàng Dũng</h1>
-        <button className="btn btn-outline-secondary btn-sm" onClick={handleLogout}>Đăng xuất</button>
-      </div>
+  // ── Helper render dùng chung cho cả bảng (desktop) và thẻ (mobile) ──
+  const renderItems = (inv: InvoiceRow) => inv.items.map((it) => (
+    <div key={it.id} className="small">
+      {it.name} — <strong>{formatThousands(it.orderedQuantity)}</strong> {it.unit} × {formatThousands(it.unitPrice)} đ
+    </div>
+  ))
 
-      <div className="d-flex justify-content-end mb-3">
+  const renderStatus = (inv: InvoiceRow) => inv.completed
+    ? <span className="badge text-bg-success">Đã hoàn thành</span>
+    : <span className="badge text-bg-secondary">Đang nhận đơn</span>
+
+  const renderPaid = (inv: InvoiceRow) => {
+    const paid = inv.paidAmount ?? 0
+    const total = inv.totalAmount ?? 0
+    const diff = paid - total
+    let badge
+    if (diff === 0 && total > 0) badge = <span className="badge text-bg-success">Đã đủ</span>
+    else if (diff < 0) badge = <span className="badge text-bg-warning text-dark">Thiếu {formatThousands(-diff)} đ</span>
+    else if (diff > 0) badge = <span className="badge text-bg-info text-dark">Thừa {formatThousands(diff)} đ</span>
+    else badge = <span className="text-muted small">—</span>
+    return <><div className="fw-semibold">{formatThousands(paid)} đ</div>{badge}</>
+  }
+
+  const renderActions = (inv: InvoiceRow) => (
+    <div className="d-flex gap-2 justify-content-center flex-wrap">
+      <button className="btn btn-sm btn-outline-secondary" onClick={() => handleCopyLink(inv)}>
+        {copiedId === inv.id ? 'Đã copy!' : 'Copy link'}
+      </button>
+      <a
+        className="btn btn-sm btn-outline-info"
+        href={`/hoangdung-tieuhoc-xuandinh/don/${inv.publicSlug}`}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        Chi tiết
+      </a>
+      <button
+        className="btn btn-sm btn-outline-primary"
+        onClick={() => setModalInitial({
+          id: inv.id,
+          title: inv.title,
+          items: inv.items.map((it) => ({ id: it.id, name: it.name, unitPriceText: String(it.unitPrice), unit: it.unit })),
+        })}
+      >
+        Sửa
+      </button>
+      <button
+        className={`btn btn-sm ${inv.completed ? 'btn-outline-warning' : 'btn-success'}`}
+        onClick={() => handleToggleComplete(inv)}
+      >
+        {inv.completed ? 'Mở lại' : 'Hoàn thành'}
+      </button>
+    </div>
+  )
+
+  return (
+    <>
+      <div className="d-grid d-sm-flex justify-content-sm-end mb-3">
         <button className="btn btn-success" onClick={() => setModalInitial(null)}>
           + Tạo hóa đơn mới
         </button>
       </div>
 
-      <div className="table-responsive">
-        <table className="table table-bordered align-middle bg-white">
-          <thead className="table-light">
-            <tr>
-              <th>Tên hóa đơn</th>
-              <th>Mặt hàng</th>
-              <th className="text-end">Tổng thành tiền</th>
-              <th className="text-end">Đã đặt</th>
-              <th style={{ width: 200 }}></th>
-            </tr>
-          </thead>
-          <tbody>
-            {invoices === null && (
-              <tr><td colSpan={5} className="text-center text-muted py-4">Đang tải...</td></tr>
-            )}
-            {invoices !== null && invoices.length === 0 && (
-              <tr><td colSpan={5} className="text-center text-muted py-4">Chưa có hóa đơn nào</td></tr>
-            )}
-            {invoices?.map((inv) => (
-              <tr key={inv.id}>
-                <td>{inv.title}</td>
-                <td>
-                  {inv.items.map((it) => (
-                    <div key={it.id} className="small">
-                      {it.name} — {formatThousands(it.unitPrice)} đ/{it.unit} × {it.targetQuantity}
-                    </div>
-                  ))}
-                </td>
-                <td className="text-end fw-semibold">{formatThousands(inv.totalAmount)} đ</td>
-                <td className="text-end">{inv.orderCount}</td>
-                <td>
-                  <div className="d-flex gap-2 justify-content-end">
-                    <button
-                      className="btn btn-sm btn-outline-secondary"
-                      onClick={() => handleCopyLink(inv)}
-                    >
-                      {copiedId === inv.id ? 'Đã copy!' : 'Copy link'}
-                    </button>
-                    <button
-                      className="btn btn-sm btn-outline-primary"
-                      onClick={() => setModalInitial({
-                        id: inv.id,
-                        title: inv.title,
-                        items: inv.items.map((it) => ({
-                          id: it.id,
-                          name: it.name,
-                          unitPriceText: String(it.unitPrice),
-                          unit: it.unit,
-                          targetQuantityText: String(it.targetQuantity),
-                        })),
-                      })}
-                    >
-                      Sửa
-                    </button>
+      {invoices === null && <div className="text-center text-muted py-4">Đang tải...</div>}
+      {invoices !== null && invoices.length === 0 && <div className="text-center text-muted py-4">Chưa có hóa đơn nào</div>}
+
+      {invoices !== null && invoices.length > 0 && (
+        <>
+          {/* Desktop/tablet lớn: bảng */}
+          <div className="table-responsive d-none d-lg-block">
+            <table className="table table-bordered align-middle bg-white">
+              <thead className="table-light">
+                <tr>
+                  <th>Tên hóa đơn</th>
+                  <th>Mặt hàng (SL đã đặt × đơn giá)</th>
+                  <th className="text-end">Tổng thành tiền</th>
+                  <th className="text-end">Đã thanh toán</th>
+                  <th className="text-center">Số đơn</th>
+                  <th className="text-center">Trạng thái</th>
+                  <th className="text-center" style={{ width: 230 }}>Thao tác</th>
+                </tr>
+              </thead>
+              <tbody>
+                {invoices.map((inv) => (
+                  <tr key={inv.id} className={inv.completed ? 'table-success' : undefined}>
+                    <td>{inv.title}</td>
+                    <td>{renderItems(inv)}</td>
+                    <td className="text-end fw-semibold">{formatThousands(inv.totalAmount ?? 0)} đ</td>
+                    <td className="text-end">{renderPaid(inv)}</td>
+                    <td className="text-center">{inv.orderCount}</td>
+                    <td className="text-center">{renderStatus(inv)}</td>
+                    <td>{renderActions(inv)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Mobile/tablet nhỏ: thẻ */}
+          <div className="d-lg-none">
+            {invoices.map((inv) => (
+              <div className="card mb-3 shadow-sm" key={inv.id}>
+                <div className={`card-body ${inv.completed ? 'bg-success-subtle' : ''}`}>
+                  <div className="d-flex justify-content-between align-items-start gap-2 mb-2">
+                    <h6 className="mb-0 fw-semibold">{inv.title}</h6>
+                    {renderStatus(inv)}
                   </div>
-                </td>
-              </tr>
+                  <div className="mb-2">{renderItems(inv)}</div>
+                  <div className="row g-2 text-center small border-top pt-2 mb-1">
+                    <div className="col-4">
+                      <div className="text-muted">Tổng tiền</div>
+                      <div className="fw-semibold">{formatThousands(inv.totalAmount ?? 0)} đ</div>
+                    </div>
+                    <div className="col-4">
+                      <div className="text-muted">Đã thanh toán</div>
+                      {renderPaid(inv)}
+                    </div>
+                    <div className="col-4">
+                      <div className="text-muted">Số đơn</div>
+                      <div className="fw-semibold">{inv.orderCount}</div>
+                    </div>
+                  </div>
+                  <div className="mt-3">{renderActions(inv)}</div>
+                </div>
+              </div>
             ))}
-          </tbody>
-        </table>
-      </div>
+          </div>
+        </>
+      )}
 
       {modalInitial !== undefined && (
         <InvoiceModal
@@ -213,11 +283,60 @@ function Dashboard() {
           }}
         />
       )}
+    </>
+  )
+}
+
+function LoggedIn() {
+  const router = useRouter()
+  const [tab, setTab] = useState<'invoices' | 'profile'>('invoices')
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null)
+
+  const loadHeader = useCallback(async () => {
+    const res = await fetch('/api/hoangdung/profile')
+    if (!res.ok) return
+    const data = await res.json()
+    setAvatarUrl(data.profile.avatarUrl)
+  }, [])
+
+  useEffect(() => { loadHeader() }, [loadHeader])
+
+  async function handleLogout() {
+    await fetch('/api/hoangdung/logout', { method: 'POST' })
+    router.refresh()
+  }
+
+  return (
+    <div className="container py-4" style={{ maxWidth: 1200 }}>
+      <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+        <h1 className="h4 mb-0">🧧 Quản lý hóa đơn — Hoàng Dũng</h1>
+        <div className="d-flex align-items-center gap-2">
+          {avatarUrl
+            ? <img src={avatarUrl} alt="avatar" className="rounded-circle" style={{ width: 36, height: 36, objectFit: 'cover' }} />
+            : <div className="rounded-circle bg-light d-flex align-items-center justify-content-center" style={{ width: 36, height: 36 }}>🧑</div>}
+          <button className="btn btn-outline-secondary btn-sm" onClick={handleLogout}>Đăng xuất</button>
+        </div>
+      </div>
+
+      <ul className="nav nav-tabs mb-4">
+        <li className="nav-item">
+          <button className={`nav-link ${tab === 'invoices' ? 'active' : ''}`} onClick={() => setTab('invoices')}>
+            Hóa đơn
+          </button>
+        </li>
+        <li className="nav-item">
+          <button className={`nav-link ${tab === 'profile' ? 'active' : ''}`} onClick={() => setTab('profile')}>
+            Hồ sơ
+          </button>
+        </li>
+      </ul>
+
+      {tab === 'invoices' ? <InvoiceList /> : <ProfilePanel onProfileChange={loadHeader} />}
     </div>
   )
 }
 
 export default function HoangDungApp({ isLoggedIn }: { isLoggedIn: boolean }) {
   if (!isLoggedIn) return <LoginForm />
-  return <Dashboard />
+  return <LoggedIn />
 }

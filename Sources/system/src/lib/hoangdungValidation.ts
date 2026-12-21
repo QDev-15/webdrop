@@ -7,7 +7,6 @@ export interface HoangDungInvoiceItemInput {
   name: string
   unitPrice: number
   unit: string
-  targetQuantity: number
 }
 
 export interface HoangDungInvoiceInput {
@@ -21,7 +20,6 @@ function validateItem(raw: unknown, index: number): { ok: true; data: HoangDungI
   const name = typeof r?.name === 'string' ? r.name.trim() : ''
   const unit = typeof r?.unit === 'string' ? r.unit.trim() : ''
   const unitPrice = Number(r?.unitPrice)
-  const targetQuantity = Number(r?.targetQuantity)
   const id = typeof r?.id === 'number' && Number.isInteger(r.id) ? r.id : undefined
 
   if (!name) return { ok: false, error: `${label}: tên không được để trống` }
@@ -31,11 +29,8 @@ function validateItem(raw: unknown, index: number): { ok: true; data: HoangDungI
   if (!Number.isInteger(unitPrice) || unitPrice < 0 || unitPrice > HOANGDUNG_MAX_PRICE) {
     return { ok: false, error: `${label}: đơn giá không hợp lệ` }
   }
-  if (!Number.isInteger(targetQuantity) || targetQuantity < 1 || targetQuantity > HOANGDUNG_MAX_QUANTITY) {
-    return { ok: false, error: `${label}: tổng số lượng không hợp lệ` }
-  }
 
-  return { ok: true, data: { id, name, unitPrice, unit, targetQuantity } }
+  return { ok: true, data: { id, name, unitPrice, unit } }
 }
 
 export function validateHoangDungInvoiceInput(body: unknown): { ok: true; data: HoangDungInvoiceInput } | { ok: false; error: string } {
@@ -58,6 +53,38 @@ export function validateHoangDungInvoiceInput(body: unknown): { ok: true; data: 
   return { ok: true, data: { title, items } }
 }
 
+export interface HoangDungBankInput {
+  bankName: string
+  bankCode: string
+  accountNo: string
+  accountName: string
+}
+
+// Validate thông tin ngân hàng (4 field SePay). Cho phép rỗng toàn bộ (xóa bank) —
+// nhưng nếu đã nhập thì cả 4 field phải có (tránh bank thiếu dữ liệu sinh QR sai).
+export function validateHoangDungBankInput(
+  raw: unknown
+): { ok: true; data: HoangDungBankInput | null } | { ok: false; error: string } {
+  const r = raw as Record<string, unknown> | null
+  const bankName = typeof r?.bankName === 'string' ? r.bankName.trim() : ''
+  const bankCode = typeof r?.bankCode === 'string' ? r.bankCode.trim() : ''
+  const accountNo = typeof r?.accountNo === 'string' ? r.accountNo.trim() : ''
+  const accountName = typeof r?.accountName === 'string' ? r.accountName.trim() : ''
+
+  const all = [bankName, bankCode, accountNo, accountName]
+  if (all.every((v) => v === '')) return { ok: true, data: null }
+  if (all.some((v) => v === '')) {
+    return { ok: false, error: 'Cần đủ cả 4 thông tin ngân hàng (hoặc để trống hết để xóa)' }
+  }
+  if (bankName.length > 100 || bankCode.length > 50 || accountName.length > 100) {
+    return { ok: false, error: 'Thông tin ngân hàng quá dài' }
+  }
+  if (!/^\d{4,30}$/.test(accountNo)) {
+    return { ok: false, error: 'Số tài khoản chỉ gồm 4–30 chữ số' }
+  }
+  return { ok: true, data: { bankName, bankCode, accountNo, accountName } }
+}
+
 export interface HoangDungOrderItemInput {
   itemId: number
   quantity: number
@@ -65,18 +92,36 @@ export interface HoangDungOrderItemInput {
 
 export interface HoangDungOrderInput {
   fullName: string
+  phone: string
   note: string | null
   items: HoangDungOrderItemInput[]
+}
+
+// Số điện thoại VN. Dùng chung PHONE_RE/normalizePhone với hệ thống chính rồi
+// chuẩn hóa thêm +84 → 0 để "0912..." và "+84912..." coi là CÙNG 1 số (chặn trùng).
+export const HOANGDUNG_PHONE_RE = /^(0|\+84)[0-9]{9,10}$/
+
+export function canonicalHoangDungPhone(raw: string): string {
+  const cleaned = raw.trim().replace(/[\s.-]/g, '')
+  return cleaned.replace(/^\+84/, '0')
+}
+
+// Dùng cho client bật/tắt nút "Tiếp tục" — khớp đúng chuẩn với server.
+export function isValidHoangDungPhone(raw: string): boolean {
+  return HOANGDUNG_PHONE_RE.test(raw.trim().replace(/[\s.-]/g, ''))
 }
 
 export function validateHoangDungOrderInput(body: unknown): { ok: true; data: HoangDungOrderInput } | { ok: false; error: string } {
   const b = body as Record<string, unknown> | null
   const fullName = typeof b?.fullName === 'string' ? b.fullName.trim() : ''
+  const phoneRaw = typeof b?.phone === 'string' ? b.phone.trim().replace(/[\s.-]/g, '') : ''
   const note = typeof b?.note === 'string' ? b.note.trim() : ''
   const rawItems = b?.items
 
   if (!fullName) return { ok: false, error: 'Họ tên không được để trống' }
   if (fullName.length > 100) return { ok: false, error: 'Họ tên quá dài (tối đa 100 ký tự)' }
+  if (!phoneRaw) return { ok: false, error: 'Số điện thoại không được để trống' }
+  if (!HOANGDUNG_PHONE_RE.test(phoneRaw)) return { ok: false, error: 'Số điện thoại không hợp lệ (VD: 0912345678)' }
   if (note.length > 300) return { ok: false, error: 'Ghi chú quá dài (tối đa 300 ký tự)' }
   if (!Array.isArray(rawItems)) return { ok: false, error: 'Dữ liệu đặt hàng không hợp lệ' }
   if (rawItems.length > HOANGDUNG_MAX_ITEMS) return { ok: false, error: `Tối đa ${HOANGDUNG_MAX_ITEMS} mặt hàng mỗi đơn` }
@@ -99,5 +144,5 @@ export function validateHoangDungOrderInput(body: unknown): { ok: true; data: Ho
 
   if (items.length === 0) return { ok: false, error: 'Vui lòng đặt ít nhất 1 mặt hàng với số lượng từ 1 trở lên' }
 
-  return { ok: true, data: { fullName, note: note || null, items } }
+  return { ok: true, data: { fullName, phone: canonicalHoangDungPhone(phoneRaw), note: note || null, items } }
 }

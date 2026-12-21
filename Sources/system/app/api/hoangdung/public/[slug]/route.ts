@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
+import { getHoangDungSession } from '@/lib/hoangdungAuth'
 
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params
+  const session = await getHoangDungSession()
 
   const invoice = await prisma.hoangDungInvoice.findUnique({
     where: { publicSlug: slug },
@@ -21,17 +23,19 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ slu
     invoice: {
       publicSlug: invoice.publicSlug,
       title: invoice.title,
+      completed: invoice.completed,
       items: invoice.items.map((it) => ({
         id: it.id,
         name: it.name,
         unitPrice: it.unitPrice,
         unit: it.unit,
-        targetQuantity: it.targetQuantity,
       })),
       orders: invoice.orders.map((o) => ({
         id: o.id,
         fullName: o.fullName,
+        phone: session ? o.phone : null,
         note: o.note,
+        paid: o.paid,
         items: o.items.map((oi) => ({ itemId: oi.itemId, quantity: oi.quantity })),
       })),
     },

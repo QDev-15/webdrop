@@ -11,26 +11,44 @@ export async function GET() {
     orderBy: { createdAt: 'desc' },
     include: {
       items: { orderBy: { sortOrder: 'asc' } },
+      orders: { include: { items: true } },
       _count: { select: { orders: true } },
     },
   })
 
   return NextResponse.json({
-    invoices: invoices.map((inv) => ({
-      id: inv.id,
-      publicSlug: inv.publicSlug,
-      title: inv.title,
-      items: inv.items.map((it) => ({
+    invoices: invoices.map((inv) => {
+      // Tổng số lượng đã đặt cho từng mặt hàng = cộng dồn quantity của mọi đơn con
+      const priceByItem: Record<number, number> = {}
+      const orderedByItem: Record<number, number> = {}
+      for (const it of inv.items) { orderedByItem[it.id] = 0; priceByItem[it.id] = it.unitPrice }
+      let paidAmount = 0
+      for (const order of inv.orders) {
+        for (const oi of order.items) {
+          orderedByItem[oi.itemId] = (orderedByItem[oi.itemId] ?? 0) + oi.quantity
+          // Tiền đã thanh toán = tổng giá trị các đơn con đã tích "đã thanh toán"
+          if (order.paid) paidAmount += (priceByItem[oi.itemId] ?? 0) * oi.quantity
+        }
+      }
+      const items = inv.items.map((it) => ({
         id: it.id,
         name: it.name,
         unitPrice: it.unitPrice,
         unit: it.unit,
-        targetQuantity: it.targetQuantity,
-        amount: it.unitPrice * it.targetQuantity,
-      })),
-      totalAmount: inv.items.reduce((sum, it) => sum + it.unitPrice * it.targetQuantity, 0),
-      orderCount: inv._count.orders,
-    })),
+        orderedQuantity: orderedByItem[it.id] ?? 0,
+        amount: it.unitPrice * (orderedByItem[it.id] ?? 0),
+      }))
+      return {
+        id: inv.id,
+        publicSlug: inv.publicSlug,
+        title: inv.title,
+        completed: inv.completed,
+        items,
+        totalAmount: items.reduce((sum, it) => sum + it.amount, 0),
+        paidAmount,
+        orderCount: inv._count.orders,
+      }
+    }),
   })
 }
 
@@ -51,7 +69,6 @@ export async function POST(req: NextRequest) {
           name: it.name,
           unitPrice: it.unitPrice,
           unit: it.unit,
-          targetQuantity: it.targetQuantity,
           sortOrder: index,
         })),
       },

@@ -870,10 +870,15 @@ enum DiscountType {
 // Hoàn toàn tách biệt khỏi User/CustomerAccount/Order — 1 tài khoản quản trị riêng,
 // không liên quan nghiệp vụ webdrop.store. Xem CLAUDE.md mục Ghi chú kỹ thuật.
 model HoangDungAdmin {
-  id        Int      @id @default(autoincrement())
-  username  String   @unique
-  password  String
-  createdAt DateTime @default(now()) @map("created_at")
+  id               Int      @id @default(autoincrement())
+  username         String   @unique
+  password         String
+  avatarUrl        String?  @map("avatar_url")
+  sepayBankName    String?  @map("sepay_bank_name")
+  sepayBankCode    String?  @map("sepay_bank_code")
+  sepayAccountNo   String?  @map("sepay_account_no")
+  sepayAccountName String?  @map("sepay_account_name")
+  createdAt        DateTime @default(now()) @map("created_at")
 
   @@map("hoang_dung_admins")
   @@schema("webdrop")
@@ -887,6 +892,7 @@ model HoangDungInvoice {
   id         Int      @id @default(autoincrement())
   publicSlug String   @unique @map("public_slug")
   title      String
+  completed  Boolean  @default(false)
   createdAt  DateTime @default(now()) @map("created_at")
   updatedAt  DateTime @updatedAt @map("updated_at")
   items      HoangDungInvoiceItem[]
@@ -902,7 +908,7 @@ model HoangDungInvoiceItem {
   name           String
   unitPrice      Int      @map("unit_price")
   unit           String
-  targetQuantity Int      @map("target_quantity")
+  targetQuantity Int?     @map("target_quantity") // DEPRECATED — không còn dùng; số lượng nay tính từ tổng đơn con
   sortOrder      Int      @default(0) @map("sort_order")
   createdAt      DateTime @default(now()) @map("created_at")
   updatedAt      DateTime @updatedAt @map("updated_at")
@@ -922,7 +928,13 @@ model HoangDungOrder {
   id        Int      @id @default(autoincrement())
   invoiceId Int      @map("invoice_id")
   fullName  String   @map("full_name")
+  phone     String?
   note      String?
+  paid      Boolean  @default(false)
+  // Nguồn xác nhận thanh toán: null/'manual' = chủ tích tay; 'sepay' = webhook SePay tự khớp.
+  paidVia    String? @map("paid_via")
+  // Số tiền thực nhận (chủ yếu dùng cho giao dịch SePay). Null nếu tích tay / chưa thanh toán.
+  paidAmount Int?    @map("paid_amount")
   tokenHash String   @map("token_hash")
   createdAt DateTime @default(now()) @map("created_at")
   invoice   HoangDungInvoice     @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
