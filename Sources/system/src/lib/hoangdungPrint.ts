@@ -33,6 +33,10 @@ const PRINT_CSS = `
   .ctr { text-align: center; }
   .muted { color: #6b6760; }
   .strike { text-decoration: line-through; color: #a09d97; }
+  .sub { font-size: 10px; color: #6b6760; margin-top: 1px; }
+  .c-stt { width: 32px; }
+  .c-pay { width: 52px; }
+  .c-note { width: 32%; }
   tr { page-break-inside: avoid; }
 `
 

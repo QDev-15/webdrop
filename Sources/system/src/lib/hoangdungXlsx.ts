@@ -14,6 +14,10 @@ export type XlsxCell = string | number | null | undefined
 export interface XlsxOptions {
   /** Chỉ số (0-based) các dòng cần in đậm — thường là dòng tiêu đề và dòng tổng. */
   boldRows?: number[]
+  /** Bọc vùng dữ liệu thành Excel Table (viền, header tô màu, sọc xen kẽ, filter). */
+  asTable?: boolean
+  /** Số dòng cuối là dòng tổng/chú thích — KHÔNG nằm trong Table (mặc định 0). */
+  footerRows?: number
 }
 
 // ─── CRC-32 (bảng tính nhanh) cho entry ZIP ───
@@ -53,7 +57,7 @@ function isNumericCell(v: XlsxCell): v is number {
 }
 
 // ─── Sinh XML cho 1 worksheet ───
-function buildSheetXml(rows: XlsxCell[][], boldRows: Set<number>): string {
+function buildSheetXml(rows: XlsxCell[][], boldRows: Set<number>, tablePartsXml: string): string {
   // Tính độ rộng cột tự động (theo số ký tự dài nhất trong cột).
   const colCount = rows.reduce((m, r) => Math.max(m, r.length), 0)
   const widths: number[] = new Array(colCount).fill(8)
@@ -85,10 +89,26 @@ function buildSheetXml(rows: XlsxCell[][], boldRows: Set<number>): string {
 
   return (
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-    `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+    `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
     cols +
     `<sheetData>${body}</sheetData>` +
+    tablePartsXml +
     `</worksheet>`
+  )
+}
+
+// ─── Định nghĩa Excel Table (ListObject) cho vùng dữ liệu ───
+function buildTableXml(columnNames: string[], ref: string): string {
+  const cols = columnNames
+    .map((n, i) => `<tableColumn id="${i + 1}" name="${escapeXml(n)}"/>`)
+    .join('')
+  return (
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="Table1" displayName="Table1" ref="${ref}" totalsRowShown="0">` +
+    `<autoFilter ref="${ref}"/>` +
+    `<tableColumns count="${columnNames.length}">${cols}</tableColumns>` +
+    `<tableStyleInfo name="TableStyleMedium2" showFirstColumn="0" showLastColumn="0" showRowStripes="1" showColumnStripes="0"/>` +
+    `</table>`
   )
 }
 
@@ -197,6 +217,39 @@ export function buildXlsx(sheetName: string, rows: XlsxCell[][], opts: XlsxOptio
   const name = sanitizeSheetName(sheetName)
   const boldRows = new Set(opts.boldRows ?? [])
 
+  // ─── Chuẩn bị Excel Table (nếu bật) ───
+  const header = rows[0] ?? []
+  const colCount = header.length
+  const colNames = header.map((h) => (h === null || h === undefined ? '' : String(h)))
+  const footerRows = opts.footerRows ?? 0
+  const lastTableRow = rows.length - footerRows // dòng cuối (1-based) nằm trong Table
+  const dataRows = lastTableRow - 1 // trừ dòng header
+  const headersUnique =
+    colNames.length > 0 &&
+    colNames.every((n) => n.trim() !== '') &&
+    new Set(colNames.map((n) => n.toLowerCase())).size === colNames.length
+  // Excel yêu cầu tên cột duy nhất, không rỗng, và Table phải có ≥1 dòng dữ liệu.
+  const asTable = !!opts.asTable && headersUnique && dataRows >= 1
+
+  let tablePartsXml = ''
+  let tableOverride = ''
+  const extraEntries: ZipEntry[] = []
+  if (asTable) {
+    const ref = `A1:${colLetter(colCount - 1)}${lastTableRow}`
+    extraEntries.push({ name: 'xl/tables/table1.xml', data: enc.encode(buildTableXml(colNames, ref)) })
+    extraEntries.push({
+      name: 'xl/worksheets/_rels/sheet1.xml.rels',
+      data: enc.encode(
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+          `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+          `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/>` +
+          `</Relationships>`,
+      ),
+    })
+    tablePartsXml = `<tableParts count="1"><tablePart r:id="rId1"/></tableParts>`
+    tableOverride = `<Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/>`
+  }
+
   const contentTypes =
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
     `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
@@ -205,6 +258,7 @@ export function buildXlsx(sheetName: string, rows: XlsxCell[][], opts: XlsxOptio
     `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>` +
     `<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>` +
     `<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>` +
+    tableOverride +
     `</Types>`
 
   const rootRels =
@@ -226,7 +280,7 @@ export function buildXlsx(sheetName: string, rows: XlsxCell[][], opts: XlsxOptio
     `<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>` +
     `</Relationships>`
 
-  const sheet = buildSheetXml(rows, boldRows)
+  const sheet = buildSheetXml(rows, boldRows, tablePartsXml)
 
   return zip([
     { name: '[Content_Types].xml', data: enc.encode(contentTypes) },
@@ -235,6 +289,7 @@ export function buildXlsx(sheetName: string, rows: XlsxCell[][], opts: XlsxOptio
     { name: 'xl/_rels/workbook.xml.rels', data: enc.encode(workbookRels) },
     { name: 'xl/styles.xml', data: enc.encode(STYLES_XML) },
     { name: 'xl/worksheets/sheet1.xml', data: enc.encode(sheet) },
+    ...extraEntries,
   ])
 }
 

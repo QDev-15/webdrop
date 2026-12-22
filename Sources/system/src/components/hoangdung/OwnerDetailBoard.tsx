@@ -119,44 +119,52 @@ export default function OwnerDetailBoard({ invoice: initial, bank }: { invoice: 
     const date = new Date().toISOString().slice(0, 10)
     downloadXlsx(`${safeFileName(invoice.title)}-${date}.xlsx`, invoice.title, rows, {
       boldRows: [0, rows.length - 1],
+      asTable: true,
+      footerRows: 1,
     })
   }
 
   // ─── In đơn: dựng bảng HTML sạch rồi in qua iframe ẩn. ───
+  //     Bỏ cột SĐT (gộp xuống dưới tên), cột "Đã TT" chỉ đánh dấu ✓ cho đơn đã trả
+  //     (chưa trả để trống) và thu hẹp, nhường chỗ mở rộng cột Ghi chú.
   function handlePrint() {
     const headers = [
-      { label: 'STT', className: 'ctr' },
-      { label: 'Họ tên' },
-      { label: 'SĐT', className: 'ctr' },
+      { label: 'STT', className: 'ctr c-stt' },
+      { label: 'Họ tên / SĐT' },
       ...invoice.items.map((it) => ({ label: escapeHtml(`${it.name} (${it.unit})`), className: 'ctr' })),
       { label: 'Tổng tiền', className: 'num' },
-      { label: 'Thanh toán', className: 'ctr' },
-      { label: 'Ghi chú' },
+      { label: 'Đã TT', className: 'ctr c-pay' },
+      { label: 'Ghi chú', className: 'c-note' },
     ]
-    const bodyRows = invoice.orders.map((o, idx) => ({
-      className: o.cancelled ? 'muted' : undefined,
-      cells: [
-        { html: String(idx + 1), className: 'ctr' },
-        { html: `<span class="${o.cancelled ? 'strike' : ''}">${escapeHtml(o.fullName)}</span>` },
-        { html: escapeHtml(o.phone ?? ''), className: 'ctr' },
-        ...invoice.items.map((it) => {
-          const q = quantityFor(o, it.id)
-          return { html: q != null ? String(q) : '', className: 'ctr' }
-        }),
-        { html: `${formatThousands(orderTotal(o))} đ`, className: 'num' },
-        { html: escapeHtml(orderStatusText(o)), className: 'ctr' },
-        { html: escapeHtml(o.note ?? '') },
-      ],
-    }))
+    const bodyRows = invoice.orders.map((o, idx) => {
+      const nameHtml =
+        `<span class="${o.cancelled ? 'strike' : ''}">${escapeHtml(o.fullName)}</span>` +
+        (o.cancelled ? ` <span class="muted">(đã hủy)</span>` : '') +
+        (o.phone ? `<div class="sub">${escapeHtml(o.phone)}</div>` : '')
+      return {
+        className: o.cancelled ? 'muted' : undefined,
+        cells: [
+          { html: String(idx + 1), className: 'ctr c-stt' },
+          { html: nameHtml },
+          ...invoice.items.map((it) => {
+            const q = quantityFor(o, it.id)
+            return { html: q != null ? String(q) : '', className: 'ctr' }
+          }),
+          { html: `${formatThousands(orderTotal(o))} đ`, className: 'num' },
+          // Đã thanh toán (tay HOẶC SePay) → ✓; chưa trả / đã hủy → để trống.
+          { html: o.paid ? '✓' : '', className: 'ctr c-pay' },
+          { html: escapeHtml(o.note ?? ''), className: 'c-note' },
+        ],
+      }
+    })
     const footRows = [{
       cells: [
-        { html: '' },
+        { html: '', className: 'c-stt' },
         { html: 'Tổng cộng', className: 'num' },
-        { html: '' },
         ...invoice.items.map((it) => ({ html: String(perItemOrdered[it.id] ?? 0), className: 'ctr' })),
         { html: `${formatThousands(grandTotal)} đ`, className: 'num' },
-        { html: `Đã TT ${paidCount}/${activeOrders.length}`, className: 'ctr' },
-        { html: '' },
+        { html: `${paidCount}/${activeOrders.length}`, className: 'ctr c-pay' },
+        { html: '', className: 'c-note' },
       ],
     }]
     const meta = invoice.items

@@ -161,7 +161,11 @@ function InvoiceList() {
     ]
     const rows = [header, ...body, footer]
     const date = new Date().toISOString().slice(0, 10)
-    downloadXlsx(`Danh-sach-hoa-don-${date}.xlsx`, 'Hóa đơn', rows, { boldRows: [0, rows.length - 1] })
+    downloadXlsx(`Danh-sach-hoa-don-${date}.xlsx`, 'Hóa đơn', rows, {
+      boldRows: [0, rows.length - 1],
+      asTable: true,
+      footerRows: 1,
+    })
   }
 
   // ─── In danh sách hóa đơn. ───
