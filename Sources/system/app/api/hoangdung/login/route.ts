@@ -15,7 +15,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Thiếu tên đăng nhập hoặc mật khẩu' }, { status: 400 })
   }
 
-  const admin = await prisma.hoangDungAdmin.findUnique({ where: { username } })
+  // Tên đăng nhập KHÔNG phân biệt hoa/thường ("Admin" = "admin"). Dùng findFirst + mode
+  // 'insensitive' (Postgres) thay cho findUnique (findUnique chỉ khớp chính xác case).
+  const admin = await prisma.hoangDungAdmin.findFirst({
+    where: { username: { equals: username, mode: 'insensitive' } },
+  })
   if (!admin || !verifyPassword(password, admin.password)) {
     return NextResponse.json({ error: 'Sai tên đăng nhập hoặc mật khẩu' }, { status: 401 })
   }
