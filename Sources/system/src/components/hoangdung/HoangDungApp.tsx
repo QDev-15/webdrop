@@ -4,6 +4,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import InvoiceModal, { HoangDungInvoiceForm } from './InvoiceModal'
 import ProfilePanel from './ProfilePanel'
+import { downloadXlsx, type XlsxCell } from '@/lib/hoangdungXlsx'
+import { printHtml, buildTableHtml, escapeHtml } from '@/lib/hoangdungPrint'
 
 interface InvoiceItemRow {
   id: number
@@ -133,6 +135,78 @@ function InvoiceList() {
     }
   }
 
+  // ─── Xuất Excel: danh sách hóa đơn + dòng tổng cộng. ───
+  function handleExportExcel() {
+    if (!invoices || invoices.length === 0) return
+    const header: XlsxCell[] = [
+      'Tên hóa đơn', 'Mặt hàng', 'Tổng thành tiền (đ)', 'Đã thanh toán (đ)', 'Chênh lệch (đ)', 'Số đơn', 'Trạng thái',
+    ]
+    const body: XlsxCell[][] = invoices.map((inv) => [
+      inv.title,
+      inv.items.map((it) => `${it.name}: ${formatThousands(it.orderedQuantity)} ${it.unit} × ${formatThousands(it.unitPrice)}đ`).join('; '),
+      inv.totalAmount ?? 0,
+      inv.paidAmount ?? 0,
+      (inv.paidAmount ?? 0) - (inv.totalAmount ?? 0),
+      inv.orderCount,
+      inv.completed ? 'Đã chốt' : 'Đang nhận đơn',
+    ])
+    const sum = (f: (i: InvoiceRow) => number) => invoices.reduce((s, i) => s + f(i), 0)
+    const footer: XlsxCell[] = [
+      'Tổng cộng', '',
+      sum((i) => i.totalAmount ?? 0),
+      sum((i) => i.paidAmount ?? 0),
+      sum((i) => (i.paidAmount ?? 0) - (i.totalAmount ?? 0)),
+      sum((i) => i.orderCount),
+      '',
+    ]
+    const rows = [header, ...body, footer]
+    const date = new Date().toISOString().slice(0, 10)
+    downloadXlsx(`Danh-sach-hoa-don-${date}.xlsx`, 'Hóa đơn', rows, { boldRows: [0, rows.length - 1] })
+  }
+
+  // ─── In danh sách hóa đơn. ───
+  function handlePrint() {
+    if (!invoices || invoices.length === 0) return
+    const sum = (f: (i: InvoiceRow) => number) => invoices.reduce((s, i) => s + f(i), 0)
+    const headers = [
+      { label: 'Tên hóa đơn' },
+      { label: 'Mặt hàng (SL đã đặt × đơn giá)' },
+      { label: 'Tổng thành tiền', className: 'num' },
+      { label: 'Đã thanh toán', className: 'num' },
+      { label: 'Số đơn', className: 'ctr' },
+      { label: 'Trạng thái', className: 'ctr' },
+    ]
+    const bodyRows = invoices.map((inv) => ({
+      cells: [
+        { html: escapeHtml(inv.title) },
+        {
+          html: inv.items
+            .map((it) => `${escapeHtml(it.name)}: <strong>${formatThousands(it.orderedQuantity)}</strong> ${escapeHtml(it.unit)} × ${formatThousands(it.unitPrice)} đ`)
+            .join('<br>'),
+        },
+        { html: `${formatThousands(inv.totalAmount ?? 0)} đ`, className: 'num' },
+        { html: `${formatThousands(inv.paidAmount ?? 0)} đ`, className: 'num' },
+        { html: String(inv.orderCount), className: 'ctr' },
+        { html: inv.completed ? 'Đã chốt' : 'Đang nhận đơn', className: 'ctr' },
+      ],
+    }))
+    const footRows = [{
+      cells: [
+        { html: 'Tổng cộng' },
+        { html: '' },
+        { html: `${formatThousands(sum((i) => i.totalAmount ?? 0))} đ`, className: 'num' },
+        { html: `${formatThousands(sum((i) => i.paidAmount ?? 0))} đ`, className: 'num' },
+        { html: String(sum((i) => i.orderCount)), className: 'ctr' },
+        { html: '' },
+      ],
+    }]
+    const body =
+      `<h1>Danh sách hóa đơn — Hoàng Dũng</h1>` +
+      `<p class="printed-at">In lúc: ${escapeHtml(new Date().toLocaleString('vi-VN'))}</p>` +
+      buildTableHtml(headers, bodyRows, footRows)
+    printHtml('Danh sách hóa đơn', body)
+  }
+
   function handleCopyLink(inv: InvoiceRow) {
     const url = `${window.location.origin}/hoangdung/${inv.publicSlug}`
     navigator.clipboard.writeText(url).then(() => {
@@ -200,7 +274,23 @@ function InvoiceList() {
 
   return (
     <>
-      <div className="d-grid d-sm-flex justify-content-sm-end mb-3">
+      <div className="d-flex flex-wrap justify-content-sm-end gap-2 mb-3">
+        <button
+          className="btn btn-outline-secondary"
+          onClick={handleExportExcel}
+          disabled={!invoices || invoices.length === 0}
+          title="Tải danh sách hóa đơn ra file Excel (.xlsx)"
+        >
+          ⬇ Xuất Excel
+        </button>
+        <button
+          className="btn btn-outline-secondary"
+          onClick={handlePrint}
+          disabled={!invoices || invoices.length === 0}
+          title="In danh sách hóa đơn"
+        >
+          🖨 In
+        </button>
         <button className="btn btn-success" onClick={() => setModalInitial(null)}>
           + Tạo hóa đơn mới
         </button>

@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { formatThousands } from './OrderBoard'
 import type { HoangDungBank } from './CustomerOrderFlow'
+import { downloadXlsx, safeFileName, type XlsxCell } from '@/lib/hoangdungXlsx'
+import { printHtml, buildTableHtml, escapeHtml } from '@/lib/hoangdungPrint'
 
 export interface OwnerItem {
   id: number
@@ -80,6 +82,92 @@ export default function OwnerDetailBoard({ invoice: initial, bank }: { invoice: 
   function quantityFor(order: OwnerOrderRow, itemId: number): number | null {
     const found = order.items.find((oi) => oi.itemId === itemId)
     return found ? found.quantity : null
+  }
+
+  // Trạng thái thanh toán hiển thị ở cột xuất Excel / in.
+  function orderStatusText(o: OwnerOrderRow): string {
+    if (o.cancelled) return 'Đã hủy'
+    if (o.paidVia === 'sepay') return 'Đã TT (SePay)'
+    if (o.paid) return 'Đã thanh toán'
+    return 'Chưa thanh toán'
+  }
+
+  // ─── Xuất Excel: toàn bộ đơn (gồm đơn đã hủy, đánh dấu riêng) + dòng tổng. ───
+  function handleExportExcel() {
+    const header: XlsxCell[] = [
+      'STT', 'Họ tên', 'SĐT',
+      ...invoice.items.map((it) => `${it.name} (${it.unit})`),
+      'Tổng tiền (đ)', 'Thanh toán', 'Ghi chú',
+    ]
+    const body: XlsxCell[][] = invoice.orders.map((o, idx) => [
+      idx + 1,
+      o.fullName,
+      o.phone ?? '',
+      ...invoice.items.map((it) => quantityFor(o, it.id) ?? ''),
+      orderTotal(o),
+      orderStatusText(o),
+      o.note ?? '',
+    ])
+    const footer: XlsxCell[] = [
+      '', 'Tổng cộng', '',
+      ...invoice.items.map((it) => perItemOrdered[it.id] ?? 0),
+      grandTotal,
+      `Đã TT ${paidCount}/${activeOrders.length}`,
+      '',
+    ]
+    const rows = [header, ...body, footer]
+    const date = new Date().toISOString().slice(0, 10)
+    downloadXlsx(`${safeFileName(invoice.title)}-${date}.xlsx`, invoice.title, rows, {
+      boldRows: [0, rows.length - 1],
+    })
+  }
+
+  // ─── In đơn: dựng bảng HTML sạch rồi in qua iframe ẩn. ───
+  function handlePrint() {
+    const headers = [
+      { label: 'STT', className: 'ctr' },
+      { label: 'Họ tên' },
+      { label: 'SĐT', className: 'ctr' },
+      ...invoice.items.map((it) => ({ label: escapeHtml(`${it.name} (${it.unit})`), className: 'ctr' })),
+      { label: 'Tổng tiền', className: 'num' },
+      { label: 'Thanh toán', className: 'ctr' },
+      { label: 'Ghi chú' },
+    ]
+    const bodyRows = invoice.orders.map((o, idx) => ({
+      className: o.cancelled ? 'muted' : undefined,
+      cells: [
+        { html: String(idx + 1), className: 'ctr' },
+        { html: `<span class="${o.cancelled ? 'strike' : ''}">${escapeHtml(o.fullName)}</span>` },
+        { html: escapeHtml(o.phone ?? ''), className: 'ctr' },
+        ...invoice.items.map((it) => {
+          const q = quantityFor(o, it.id)
+          return { html: q != null ? String(q) : '', className: 'ctr' }
+        }),
+        { html: `${formatThousands(orderTotal(o))} đ`, className: 'num' },
+        { html: escapeHtml(orderStatusText(o)), className: 'ctr' },
+        { html: escapeHtml(o.note ?? '') },
+      ],
+    }))
+    const footRows = [{
+      cells: [
+        { html: '' },
+        { html: 'Tổng cộng', className: 'num' },
+        { html: '' },
+        ...invoice.items.map((it) => ({ html: String(perItemOrdered[it.id] ?? 0), className: 'ctr' })),
+        { html: `${formatThousands(grandTotal)} đ`, className: 'num' },
+        { html: `Đã TT ${paidCount}/${activeOrders.length}`, className: 'ctr' },
+        { html: '' },
+      ],
+    }]
+    const meta = invoice.items
+      .map((it) => `${escapeHtml(it.name)}: <strong>${formatThousands(it.unitPrice)} đ</strong>/${escapeHtml(it.unit)}`)
+      .join(' &nbsp;·&nbsp; ')
+    const body =
+      `<h1>${escapeHtml(invoice.title)}</h1>` +
+      `<p class="meta">${meta}</p>` +
+      `<p class="printed-at">In lúc: ${escapeHtml(new Date().toLocaleString('vi-VN'))}</p>` +
+      buildTableHtml(headers, bodyRows, footRows)
+    printHtml(invoice.title, body)
   }
 
   function qrUrlFor(o: OwnerOrderRow): string | null {
@@ -332,13 +420,36 @@ export default function OwnerDetailBoard({ invoice: initial, bank }: { invoice: 
         </div>
       )}
 
-      {/* ─── Chủ đặt đơn hộ khách ─── */}
-      <div className="mb-3">
-        {!showCreate ? (
+      {/* ─── Thanh công cụ: thêm đơn / xuất Excel / in ─── */}
+      <div className="mb-3 d-flex flex-wrap gap-2 align-items-start">
+        {!showCreate && (
           <button type="button" className="btn btn-outline-success btn-sm" onClick={() => { setShowCreate(true); setCreateErr('') }}>
             ➕ Thêm đơn cho khách
           </button>
-        ) : (
+        )}
+        <button
+          type="button"
+          className="btn btn-outline-secondary btn-sm"
+          onClick={handleExportExcel}
+          disabled={invoice.orders.length === 0}
+          title="Tải danh sách đơn ra file Excel (.xlsx)"
+        >
+          ⬇ Xuất Excel
+        </button>
+        <button
+          type="button"
+          className="btn btn-outline-secondary btn-sm"
+          onClick={handlePrint}
+          disabled={invoice.orders.length === 0}
+          title="In danh sách đơn"
+        >
+          🖨 In đơn
+        </button>
+      </div>
+
+      {/* ─── Chủ đặt đơn hộ khách ─── */}
+      {showCreate && (
+        <div className="mb-3">
           <div className="card">
             <div className="card-body">
               <h6 className="card-title mb-3">Đặt đơn hộ khách</h6>
@@ -373,8 +484,8 @@ export default function OwnerDetailBoard({ invoice: initial, bank }: { invoice: 
               </div>
             </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Desktop: bảng */}
       <div className="table-responsive d-none d-lg-block">
