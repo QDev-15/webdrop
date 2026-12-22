@@ -931,6 +931,9 @@ model HoangDungOrder {
   phone     String?
   note      String?
   paid      Boolean  @default(false)
+  // Đơn bị chủ HỦY (soft-cancel): vẫn giữ bản ghi để khách thấy "Đã hủy", nhưng không tính
+  // vào tổng tiền và không chặn khách đặt đơn mới. Người bị hủy chỉ có thể tạo đơn khác.
+  cancelled Boolean  @default(false)
   // Nguồn xác nhận thanh toán: null/'manual' = chủ tích tay; 'sepay' = webhook SePay tự khớp.
   paidVia    String? @map("paid_via")
   // Số tiền thực nhận (chủ yếu dùng cho giao dịch SePay). Null nếu tích tay / chưa thanh toán.

@@ -92,7 +92,7 @@ export interface HoangDungOrderItemInput {
 
 export interface HoangDungOrderInput {
   fullName: string
-  phone: string
+  phone: string | null
   note: string | null
   items: HoangDungOrderItemInput[]
 }
@@ -111,7 +111,13 @@ export function isValidHoangDungPhone(raw: string): boolean {
   return HOANGDUNG_PHONE_RE.test(raw.trim().replace(/[\s.-]/g, ''))
 }
 
-export function validateHoangDungOrderInput(body: unknown): { ok: true; data: HoangDungOrderInput } | { ok: false; error: string } {
+// opts.requirePhone=false (mặc định true): dùng khi CHỦ đặt đơn hộ khách — không bắt nhập SĐT
+// (đơn tính theo tài khoản admin). Nếu có nhập & hợp lệ thì vẫn lưu, nhập sai thì bỏ qua (null).
+export function validateHoangDungOrderInput(
+  body: unknown,
+  opts?: { requirePhone?: boolean }
+): { ok: true; data: HoangDungOrderInput } | { ok: false; error: string } {
+  const requirePhone = opts?.requirePhone !== false
   const b = body as Record<string, unknown> | null
   const fullName = typeof b?.fullName === 'string' ? b.fullName.trim() : ''
   const phoneRaw = typeof b?.phone === 'string' ? b.phone.trim().replace(/[\s.-]/g, '') : ''
@@ -120,8 +126,14 @@ export function validateHoangDungOrderInput(body: unknown): { ok: true; data: Ho
 
   if (!fullName) return { ok: false, error: 'Họ tên không được để trống' }
   if (fullName.length > 100) return { ok: false, error: 'Họ tên quá dài (tối đa 100 ký tự)' }
-  if (!phoneRaw) return { ok: false, error: 'Số điện thoại không được để trống' }
-  if (!HOANGDUNG_PHONE_RE.test(phoneRaw)) return { ok: false, error: 'Số điện thoại không hợp lệ (VD: 0912345678)' }
+  let phone: string | null
+  if (requirePhone) {
+    if (!phoneRaw) return { ok: false, error: 'Số điện thoại không được để trống' }
+    if (!HOANGDUNG_PHONE_RE.test(phoneRaw)) return { ok: false, error: 'Số điện thoại không hợp lệ (VD: 0912345678)' }
+    phone = canonicalHoangDungPhone(phoneRaw)
+  } else {
+    phone = phoneRaw && HOANGDUNG_PHONE_RE.test(phoneRaw) ? canonicalHoangDungPhone(phoneRaw) : null
+  }
   if (note.length > 300) return { ok: false, error: 'Ghi chú quá dài (tối đa 300 ký tự)' }
   if (!Array.isArray(rawItems)) return { ok: false, error: 'Dữ liệu đặt hàng không hợp lệ' }
   if (rawItems.length > HOANGDUNG_MAX_ITEMS) return { ok: false, error: `Tối đa ${HOANGDUNG_MAX_ITEMS} mặt hàng mỗi đơn` }
@@ -144,5 +156,5 @@ export function validateHoangDungOrderInput(body: unknown): { ok: true; data: Ho
 
   if (items.length === 0) return { ok: false, error: 'Vui lòng đặt ít nhất 1 mặt hàng với số lượng từ 1 trở lên' }
 
-  return { ok: true, data: { fullName, phone: canonicalHoangDungPhone(phoneRaw), note: note || null, items } }
+  return { ok: true, data: { fullName, phone, note: note || null, items } }
 }

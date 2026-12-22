@@ -35,6 +35,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ slu
       fullName: order.fullName,
       note: order.note,
       paid: order.paid,
+      cancelled: order.cancelled,
       items: order.items.map((oi) => ({ itemId: oi.itemId, quantity: oi.quantity })),
     })),
   })

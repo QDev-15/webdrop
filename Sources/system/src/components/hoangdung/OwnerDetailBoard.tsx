@@ -1,8 +1,9 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { formatThousands } from './OrderBoard'
+import type { HoangDungBank } from './CustomerOrderFlow'
 
 export interface OwnerItem {
   id: number
@@ -17,6 +18,7 @@ export interface OwnerOrderRow {
   phone?: string | null
   note: string | null
   paid: boolean
+  cancelled: boolean
   paidVia?: string | null
   paidAmount?: number | null
   items: { itemId: number; quantity: number }[]
@@ -31,12 +33,24 @@ export interface OwnerInvoiceData {
   orders: OwnerOrderRow[]
 }
 
-// ─── Trang CHI TIẾT (chỉ chủ, route riêng owner-gated): xem toàn bộ đơn + tổng tiền +
-//     thanh toán + HỦY đơn đặt nhầm + CHỐT đơn (khóa đặt thêm). Giao dịch SePay hiện badge
-//     xanh "SePay + số tiền" (ẩn checkbox), còn lại tích tay bằng checkbox. ───
-export default function OwnerDetailBoard({ invoice: initial }: { invoice: OwnerInvoiceData }) {
+// ─── Trang CHI TIẾT (chỉ chủ, route riêng owner-gated): xem toàn bộ đơn + 1 cột "Thao tác" gộp
+//     (QR / Thanh toán / Hủy). Chủ có thể đặt đơn hộ khách ngay tại đây. Giao dịch đã trả qua
+//     SePay hiện badge "Sepayed" và ẩn mọi nút. Poll trạng thái để bắt thanh toán QR tự động. ───
+export default function OwnerDetailBoard({ invoice: initial, bank }: { invoice: OwnerInvoiceData; bank: HoangDungBank | null }) {
   const [invoice, setInvoice] = useState(initial)
   const [busy, setBusy] = useState(false)
+
+  // QR modal + chia sẻ
+  const [qrFor, setQrFor] = useState<OwnerOrderRow | null>(null)
+  const [shareMsg, setShareMsg] = useState('')
+
+  // Form chủ đặt đơn hộ khách
+  const [showCreate, setShowCreate] = useState(false)
+  const [cName, setCName] = useState('')
+  const [cQty, setCQty] = useState<Record<number, string>>({})
+  const [cNote, setCNote] = useState('')
+  const [createBusy, setCreateBusy] = useState(false)
+  const [createErr, setCreateErr] = useState('')
 
   const priceOf = useMemo(() => {
     const map: Record<number, number> = {}
@@ -44,17 +58,20 @@ export default function OwnerDetailBoard({ invoice: initial }: { invoice: OwnerI
     return map
   }, [invoice.items])
 
+  // Đơn đã hủy KHÔNG tính vào tổng số lượng, tổng tiền, hay tỉ lệ đã thanh toán.
+  const activeOrders = useMemo(() => invoice.orders.filter((o) => !o.cancelled), [invoice.orders])
+
   const perItemOrdered = useMemo(() => {
     const totals: Record<number, number> = {}
     for (const item of invoice.items) totals[item.id] = 0
-    for (const order of invoice.orders) {
+    for (const order of activeOrders) {
       for (const oi of order.items) totals[oi.itemId] = (totals[oi.itemId] ?? 0) + oi.quantity
     }
     return totals
-  }, [invoice])
+  }, [activeOrders, invoice.items])
 
   const grandTotal = invoice.items.reduce((sum, item) => sum + (perItemOrdered[item.id] ?? 0) * item.unitPrice, 0)
-  const paidCount = invoice.orders.filter((o) => o.paid).length
+  const paidCount = activeOrders.filter((o) => o.paid).length
 
   function orderTotal(o: OwnerOrderRow): number {
     return o.items.reduce((sum, oi) => sum + oi.quantity * (priceOf[oi.itemId] ?? 0), 0)
@@ -65,9 +82,41 @@ export default function OwnerDetailBoard({ invoice: initial }: { invoice: OwnerI
     return found ? found.quantity : null
   }
 
+  function qrUrlFor(o: OwnerOrderRow): string | null {
+    const amount = orderTotal(o)
+    if (!bank || amount <= 0) return null
+    return `https://img.vietqr.io/image/${encodeURIComponent(bank.bankCode)}-${encodeURIComponent(bank.accountNo)}-compact2.jpg`
+      + `?amount=${amount}&addInfo=${encodeURIComponent('HD' + o.id)}&accountName=${encodeURIComponent(bank.accountName)}`
+  }
+
+  // ─── Poll trạng thái đơn: bắt thanh toán QR (webhook SePay) + tích tay từ thiết bị khác ───
+  const refreshOrders = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/hoangdung/invoices/${invoice.id}`, { method: 'GET' })
+      if (!res.ok) return
+      const data = await res.json()
+      if (Array.isArray(data.orders)) {
+        setInvoice((inv) => ({ ...inv, completed: data.completed ?? inv.completed, orders: data.orders as OwnerOrderRow[] }))
+      }
+    } catch { /* bỏ qua lỗi mạng tạm thời, lần poll sau thử lại */ }
+  }, [invoice.id])
+
+  const pollRef = useRef(refreshOrders)
+  pollRef.current = refreshOrders
+  // Còn đơn nào chưa thanh toán & chưa hủy thì còn khả năng nhận QR → tiếp tục poll.
+  const hasPending = invoice.orders.some((o) => !o.cancelled && !o.paid)
+  useEffect(() => {
+    if (!hasPending) return
+    const t = setInterval(() => pollRef.current(), 6000)
+    return () => clearInterval(t)
+  }, [hasPending])
+
+  // ─── Đổi trạng thái thanh toán (tích tay). Chuyển SANG chưa thanh toán cần xác nhận. ───
   async function handleTogglePaid(order: OwnerOrderRow) {
-    if (order.paidVia === 'sepay') return // giao dịch SePay: không cho tích tay
+    if (order.paidVia === 'sepay') return // đã trả qua SePay: không sửa tay
     const next = !order.paid
+    if (!next && !window.confirm(`Chuyển đơn của "${order.fullName}" về CHƯA thanh toán?`)) return
+
     setInvoice((inv) => ({
       ...inv,
       orders: inv.orders.map((o) => (o.id === order.id ? { ...o, paid: next, paidVia: next ? 'manual' : null } : o)),
@@ -85,17 +134,28 @@ export default function OwnerDetailBoard({ invoice: initial }: { invoice: OwnerI
     }
   }
 
-  // Hủy đơn đặt nhầm — xóa hẳn đơn con. Người đặt chỉ có thể tạo đơn mới (không khôi phục được).
-  async function handleCancelOrder(order: OwnerOrderRow) {
-    if (!window.confirm(`Hủy đơn của "${order.fullName}"? Người đặt sẽ phải tạo đơn mới nếu cần.`)) return
+  // Hủy / khôi phục đơn (soft-cancel): giữ bản ghi, đánh dấu "Đã hủy". Đơn đã hủy không tính
+  // vào tổng tiền và không chặn khách đặt đơn mới — người đặt chỉ cần tạo đơn khác.
+  async function handleToggleCancel(order: OwnerOrderRow) {
+    const next = !order.cancelled
+    if (!window.confirm(next
+      ? `Hủy đơn của "${order.fullName}"? Đơn sẽ không tính vào tổng; người đặt có thể tạo đơn mới.`
+      : `Khôi phục đơn của "${order.fullName}"?`)) return
     setBusy(true)
     try {
-      const res = await fetch(`/api/hoangdung/public/${invoice.publicSlug}/orders/${order.id}`, { method: 'DELETE' })
+      const res = await fetch(`/api/hoangdung/public/${invoice.publicSlug}/orders/${order.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cancelled: next }),
+      })
       if (res.ok) {
-        setInvoice((inv) => ({ ...inv, orders: inv.orders.filter((o) => o.id !== order.id) }))
+        setInvoice((inv) => ({
+          ...inv,
+          orders: inv.orders.map((o) => (o.id === order.id ? { ...o, cancelled: next } : o)),
+        }))
       } else {
         const d = await res.json().catch(() => ({}))
-        alert(d.error || 'Không hủy được đơn')
+        alert(d.error || 'Không đổi được trạng thái đơn')
       }
     } finally {
       setBusy(false)
@@ -126,41 +186,115 @@ export default function OwnerDetailBoard({ invoice: initial }: { invoice: OwnerI
     }
   }
 
-  // Ô "Đã thanh toán": SePay → badge xanh + số tiền (ẩn checkbox); còn lại → checkbox tích tay.
-  const renderPaidCell = (o: OwnerOrderRow) => {
+  // ─── Chủ đặt đơn hộ khách: KHÔNG cần SĐT (đơn tính theo tài khoản admin). API bỏ qua giới
+  //     hạn "1 đơn treo" & khóa "đã chốt" khi nhận diện chủ qua hd_session. ───
+  async function handleCreate() {
+    setCreateErr('')
+    if (!cName.trim()) { setCreateErr('Vui lòng nhập họ tên'); return }
+    const items = invoice.items
+      .map((it) => ({ itemId: it.id, quantity: parseInt(cQty[it.id] ?? '', 10) || 0 }))
+      .filter((it) => it.quantity > 0)
+    if (items.length === 0) { setCreateErr('Nhập số lượng cho ít nhất 1 mặt hàng'); return }
+
+    setCreateBusy(true)
+    try {
+      const res = await fetch(`/api/hoangdung/public/${invoice.publicSlug}/orders`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fullName: cName.trim(), note: cNote.trim(), items }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) { setCreateErr(data.error || 'Không tạo được đơn'); return }
+      const o = data.order
+      setInvoice((inv) => ({
+        ...inv,
+        orders: [...inv.orders, {
+          id: o.id, fullName: o.fullName, phone: o.phone ?? null, note: o.note ?? null,
+          paid: !!o.paid, cancelled: false, paidVia: null, paidAmount: null, items: o.items,
+        }],
+      }))
+      setCName(''); setCQty({}); setCNote(''); setShowCreate(false)
+    } finally {
+      setCreateBusy(false)
+    }
+  }
+
+  // ─── Chia sẻ QR cho khách: Web Share API (mobile + nhiều trình duyệt PC), fallback copy. ───
+  async function shareQR(o: OwnerOrderRow) {
+    const url = qrUrlFor(o)
+    if (!url || !bank) return
+    const amount = orderTotal(o)
+    const text =
+      `Thanh toán đơn bánh chưng — ${o.fullName}\n` +
+      `Số tiền: ${formatThousands(amount)}đ\n` +
+      `${bank.bankName} - ${bank.accountNo} - ${bank.accountName}\n` +
+      `Nội dung chuyển khoản: HD${o.id}\n` +
+      `Mã QR: ${url}`
+    setShareMsg('')
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({ title: 'Thanh toán đơn bánh chưng', text, url })
+        return
+      } catch (e) {
+        if (e instanceof Error && e.name === 'AbortError') return // người dùng tự hủy hộp chia sẻ
+        // các lỗi khác → rơi xuống fallback copy
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(text)
+      setShareMsg('Đã copy thông tin thanh toán — dán vào Zalo/Messenger gửi khách.')
+    } catch {
+      setShareMsg('Trình duyệt không hỗ trợ chia sẻ — hãy chụp màn hình mã QR gửi khách.')
+    }
+  }
+
+  // ─── Cột "Thao tác" gộp: Sepayed (ẩn mọi nút) / Đã hủy+Khôi phục / QR+Thanh toán+Hủy ───
+  const renderActions = (o: OwnerOrderRow) => {
     if (o.paidVia === 'sepay') {
       const amt = o.paidAmount ?? orderTotal(o)
       return (
         <span className="badge text-bg-success" title="Đã thanh toán qua SePay">
-          ✓ SePay {formatThousands(amt)} đ
+          ✓ Sepayed {formatThousands(amt)} đ
         </span>
       )
     }
+    if (o.cancelled) {
+      return (
+        <div className="d-flex flex-wrap gap-1 justify-content-center align-items-center">
+          <span className="badge text-bg-secondary">Đã hủy</span>
+          <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => handleToggleCancel(o)} disabled={busy}>
+            Khôi phục
+          </button>
+        </div>
+      )
+    }
     return (
-      <div className="form-check d-flex justify-content-center m-0">
-        <input
-          className="form-check-input"
-          type="checkbox"
-          checked={o.paid}
-          onChange={() => handleTogglePaid(o)}
-          title="Đánh dấu đã thanh toán"
-          style={{ cursor: 'pointer' }}
-        />
+      <div className="d-flex flex-wrap gap-1 justify-content-center">
+        {!o.paid && bank && orderTotal(o) > 0 && (
+          <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => { setShareMsg(''); setQrFor(o) }} disabled={busy}>
+            QR
+          </button>
+        )}
+        <button
+          type="button"
+          className={`btn btn-sm ${o.paid ? 'btn-success' : 'btn-outline-success'}`}
+          onClick={() => handleTogglePaid(o)}
+          disabled={busy}
+          title={o.paid ? 'Bấm để chuyển về chưa thanh toán' : 'Đánh dấu đã thanh toán'}
+        >
+          {o.paid ? '✓ Đã thanh toán' : 'Thanh toán'}
+        </button>
+        {/* Đơn đã thanh toán KHÔNG cho hủy — muốn hủy phải bỏ tích thanh toán trước. */}
+        {!o.paid && (
+          <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => handleToggleCancel(o)} disabled={busy}>
+            Hủy
+          </button>
+        )}
       </div>
     )
   }
 
-  const renderCancelBtn = (o: OwnerOrderRow) => (
-    <button
-      type="button"
-      className="btn btn-sm btn-outline-danger"
-      onClick={() => handleCancelOrder(o)}
-      disabled={busy}
-      title="Hủy đơn này"
-    >
-      Hủy
-    </button>
-  )
+  const nonItemCols = 5 // STT, Họ Tên, Tổng tiền, Ghi chú, Thao tác
 
   return (
     <div className="container py-4" style={{ maxWidth: 1100 }}>
@@ -198,6 +332,50 @@ export default function OwnerDetailBoard({ invoice: initial }: { invoice: OwnerI
         </div>
       )}
 
+      {/* ─── Chủ đặt đơn hộ khách ─── */}
+      <div className="mb-3">
+        {!showCreate ? (
+          <button type="button" className="btn btn-outline-success btn-sm" onClick={() => { setShowCreate(true); setCreateErr('') }}>
+            ➕ Thêm đơn cho khách
+          </button>
+        ) : (
+          <div className="card">
+            <div className="card-body">
+              <h6 className="card-title mb-3">Đặt đơn hộ khách</h6>
+              <div>
+                <label className="form-label small" htmlFor="od-name">Họ tên <span className="text-danger">*</span></label>
+                <input id="od-name" className="form-control" value={cName} maxLength={100}
+                  onChange={(e) => setCName(e.target.value)} placeholder="Tên khách" />
+              </div>
+              <div className="row g-2 mt-1">
+                {invoice.items.map((item) => (
+                  <div className="col-6 col-md-3" key={item.id}>
+                    <label className="form-label small" htmlFor={`od-qty-${item.id}`}>{item.name} ({item.unit})</label>
+                    <input id={`od-qty-${item.id}`} type="number" inputMode="numeric" className="form-control" min={0} step={1}
+                      placeholder="0" value={cQty[item.id] ?? ''}
+                      onChange={(e) => setCQty((q) => ({ ...q, [item.id]: e.target.value }))} />
+                  </div>
+                ))}
+              </div>
+              <div className="mt-2">
+                <label className="form-label small" htmlFor="od-note">Ghi chú</label>
+                <input id="od-note" className="form-control" value={cNote} maxLength={300}
+                  onChange={(e) => setCNote(e.target.value)} placeholder="VD: 15 mặn - 10 chay" />
+              </div>
+              {createErr && <div className="alert alert-danger py-2 mt-2 mb-0">{createErr}</div>}
+              <div className="d-flex gap-2 mt-3">
+                <button type="button" className="btn btn-success" onClick={handleCreate} disabled={createBusy}>
+                  {createBusy ? 'Đang lưu...' : 'Lưu đơn'}
+                </button>
+                <button type="button" className="btn btn-outline-secondary" onClick={() => setShowCreate(false)} disabled={createBusy}>
+                  Đóng
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
       {/* Desktop: bảng */}
       <div className="table-responsive d-none d-lg-block">
         <table className="table table-bordered bg-white align-middle">
@@ -210,28 +388,31 @@ export default function OwnerDetailBoard({ invoice: initial }: { invoice: OwnerI
               ))}
               <th style={{ minWidth: 110 }}>Tổng tiền</th>
               <th>Ghi chú</th>
-              <th style={{ width: 150 }}>Đã thanh toán</th>
-              <th style={{ width: 80 }}>Hủy đơn</th>
+              <th style={{ width: 230 }}>Thao tác</th>
             </tr>
           </thead>
           <tbody>
             {invoice.orders.length === 0 && (
-              <tr><td colSpan={invoice.items.length + 6} className="text-center text-muted py-3">Chưa có ai đặt hàng</td></tr>
+              <tr><td colSpan={invoice.items.length + nonItemCols} className="text-center text-muted py-3">Chưa có ai đặt hàng</td></tr>
             )}
             {invoice.orders.map((o, idx) => (
-              <tr key={o.id}>
+              <tr key={o.id} className={o.cancelled ? 'text-muted' : undefined}>
                 <td className="text-center">{idx + 1}</td>
                 <td>
-                  {o.fullName}
+                  <span className={o.cancelled ? 'text-decoration-line-through' : undefined}>{o.fullName}</span>
+                  {o.cancelled && <span className="badge text-bg-secondary ms-2">Đã hủy</span>}
                   {o.phone && <div className="small text-muted">{o.phone}</div>}
                 </td>
                 {invoice.items.map((item) => (
                   <td key={item.id} className="text-center">{quantityFor(o, item.id) ?? ''}</td>
                 ))}
-                <td className="text-end fw-semibold">{formatThousands(orderTotal(o))} đ</td>
+                <td className="text-end fw-semibold">
+                  <span className={o.cancelled ? 'text-decoration-line-through' : undefined}>
+                    {formatThousands(orderTotal(o))} đ
+                  </span>
+                </td>
                 <td>{o.note}</td>
-                <td className="text-center">{renderPaidCell(o)}</td>
-                <td className="text-center">{renderCancelBtn(o)}</td>
+                <td className="text-center">{renderActions(o)}</td>
               </tr>
             ))}
           </tbody>
@@ -243,8 +424,7 @@ export default function OwnerDetailBoard({ invoice: initial }: { invoice: OwnerI
               ))}
               <td className="text-end">{formatThousands(grandTotal)} đ</td>
               <td></td>
-              <td className="text-center">{paidCount}/{invoice.orders.length}</td>
-              <td></td>
+              <td className="text-center">Đã TT {paidCount}/{activeOrders.length}</td>
             </tr>
           </tfoot>
         </table>
@@ -254,18 +434,12 @@ export default function OwnerDetailBoard({ invoice: initial }: { invoice: OwnerI
       <div className="d-lg-none">
         {invoice.orders.length === 0 && <div className="text-center text-muted py-3">Chưa có ai đặt hàng</div>}
         {invoice.orders.map((o, idx) => (
-          <div className="card mb-2 shadow-sm" key={o.id}>
+          <div className={`card mb-2 shadow-sm${o.cancelled ? ' opacity-75' : ''}`} key={o.id}>
             <div className="card-body py-2 px-3">
-              <div className="d-flex justify-content-between align-items-start gap-2">
-                <div>
-                  <div className="fw-semibold">{idx + 1}. {o.fullName}</div>
-                  {o.phone && <div className="small text-muted">{o.phone}</div>}
-                </div>
-                <div className="flex-shrink-0 d-flex flex-column align-items-end gap-1">
-                  {renderPaidCell(o)}
-                  {renderCancelBtn(o)}
-                </div>
+              <div className="fw-semibold">
+                <span className={o.cancelled ? 'text-decoration-line-through' : undefined}>{idx + 1}. {o.fullName}</span>
               </div>
+              {o.phone && <div className="small text-muted">{o.phone}</div>}
               <div className="small mt-1">
                 {invoice.items.map((item) => {
                   const qty = quantityFor(o, item.id)
@@ -279,6 +453,7 @@ export default function OwnerDetailBoard({ invoice: initial }: { invoice: OwnerI
               </div>
               <div className="mt-1">Tổng tiền: <strong>{formatThousands(orderTotal(o))} đ</strong></div>
               {o.note && <div className="text-muted small mt-1">Ghi chú: {o.note}</div>}
+              <div className="mt-2 d-flex justify-content-end">{renderActions(o)}</div>
             </div>
           </div>
         ))}
@@ -293,12 +468,60 @@ export default function OwnerDetailBoard({ invoice: initial }: { invoice: OwnerI
               ))}
               <div className="mt-1">
                 Thành tiền: <strong>{formatThousands(grandTotal)} đ</strong>
-                {' · '}Đã TT: <strong>{paidCount}/{invoice.orders.length}</strong> đơn
+                {' · '}Đã TT: <strong>{paidCount}/{activeOrders.length}</strong> đơn
               </div>
             </div>
           </div>
         )}
       </div>
+
+      {/* ─── Modal QR + chia sẻ ─── */}
+      {qrFor && (() => {
+        const live = invoice.orders.find((o) => o.id === qrFor.id) ?? qrFor
+        const amount = orderTotal(live)
+        const url = qrUrlFor(live)
+        const sepaid = live.paidVia === 'sepay'
+        return (
+          <div
+            className="position-fixed top-0 start-0 w-100 h-100 d-flex align-items-center justify-content-center p-3"
+            style={{ background: 'rgba(0,0,0,.5)', zIndex: 1060 }}
+            onClick={() => { setQrFor(null); setShareMsg('') }}
+            role="dialog"
+            aria-modal="true"
+          >
+            <div className="card shadow" style={{ maxWidth: 360, width: '100%' }} onClick={(e) => e.stopPropagation()}>
+              <div className="card-body text-center">
+                <h6 className="card-title mb-2">QR thanh toán — {live.fullName}</h6>
+                {sepaid ? (
+                  <div className="alert alert-success my-3 mb-2">✓ Đã thanh toán qua SePay {formatThousands(live.paidAmount ?? amount)} đ</div>
+                ) : !url ? (
+                  <div className="alert alert-warning my-3 mb-2">Chưa cấu hình tài khoản ngân hàng trong hồ sơ, hoặc đơn chưa có số tiền.</div>
+                ) : (
+                  <>
+                    <div className="fw-bold text-danger mb-2">{formatThousands(amount)} đ</div>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={url} alt="Mã QR thanh toán" style={{ maxWidth: 240, width: '100%' }} />
+                    <div className="small mt-2">{bank!.bankName} — {bank!.accountNo} — {bank!.accountName}</div>
+                    <div className="small text-muted">Nội dung: <strong>HD{live.id}</strong></div>
+                    <div className="small text-muted mt-1">Khách quét &amp; chuyển đúng nội dung → đơn tự chuyển "Sepayed".</div>
+                  </>
+                )}
+                {shareMsg && <div className="small text-success mt-2">{shareMsg}</div>}
+                <div className="d-flex gap-2 mt-3">
+                  {url && !sepaid && (
+                    <button type="button" className="btn btn-primary flex-grow-1" onClick={() => shareQR(live)}>
+                      Chia sẻ cho khách
+                    </button>
+                  )}
+                  <button type="button" className="btn btn-outline-secondary flex-grow-1" onClick={() => { setQrFor(null); setShareMsg('') }}>
+                    Đóng
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )
+      })()}
     </div>
   )
 }

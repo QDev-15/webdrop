@@ -5,6 +5,35 @@ import { validateHoangDungInvoiceInput } from '@/lib/hoangdungValidation'
 
 class InvoiceNotFoundError extends Error {}
 
+// Lấy toàn bộ đơn con của 1 hóa đơn (CHỈ chủ) — dùng cho trang chi tiết poll trạng thái
+// thanh toán (bắt được cả xác nhận tự động qua webhook SePay lẫn tích tay từ thiết bị khác).
+export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const session = await getHoangDungSession()
+  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const { id } = await params
+  const invoiceId = parseInt(id, 10)
+  if (!Number.isInteger(invoiceId)) return NextResponse.json({ error: 'ID không hợp lệ' }, { status: 400 })
+
+  const invoice = await prisma.hoangDungInvoice.findUnique({
+    where: { id: invoiceId },
+    select: {
+      completed: true,
+      orders: {
+        orderBy: { createdAt: 'asc' },
+        select: {
+          id: true, fullName: true, phone: true, note: true, paid: true, cancelled: true,
+          paidVia: true, paidAmount: true,
+          items: { select: { itemId: true, quantity: true } },
+        },
+      },
+    },
+  })
+  if (!invoice) return NextResponse.json({ error: 'Không tìm thấy hóa đơn' }, { status: 404 })
+
+  return NextResponse.json({ completed: invoice.completed, orders: invoice.orders })
+}
+
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const session = await getHoangDungSession()
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })

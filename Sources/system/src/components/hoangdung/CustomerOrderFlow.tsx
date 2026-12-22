@@ -22,6 +22,7 @@ interface SavedOrder {
   fullName: string
   note: string | null
   paid: boolean
+  cancelled: boolean
   items: { itemId: number; quantity: number }[]
 }
 
@@ -66,8 +67,9 @@ export default function CustomerOrderFlow({
   const liveQty = liveItems.reduce((s, it) => s + it.quantity, 0)
   const liveAmount = calcAmount(liveItems)
 
-  // Chỉ được đặt đơn MỚI khi KHÔNG còn đơn nào chưa thanh toán (đơn cũ phải trả xong hoặc bị hủy).
-  const hasUnpaid = orders.some((o) => !o.paid)
+  // Nút "Tạo thêm đơn" chỉ hiện khi MỌI đơn đều đã thanh toán HOẶC đã bị hủy. Còn 1 đơn
+  // vừa chưa thanh toán vừa chưa bị hủy (đơn "đang treo") thì khóa, phải xử lý đơn đó trước.
+  const hasUnpaid = orders.some((o) => !o.paid && !o.cancelled)
   const canCreate = !completed && !hasUnpaid
 
   function resetForm() {
@@ -289,17 +291,21 @@ export default function CustomerOrderFlow({
   const renderOrderCard = (o: SavedOrder, idx: number) => {
     const amount = calcAmount(o.items)
     const qrContent = `HD${o.id}`
-    const qrUrl = bank && !o.paid && amount > 0
+    const qrUrl = bank && !o.paid && !o.cancelled && amount > 0
       ? `https://img.vietqr.io/image/${encodeURIComponent(bank.bankCode)}-${encodeURIComponent(bank.accountNo)}-compact2.jpg`
         + `?amount=${amount}&addInfo=${encodeURIComponent(qrContent)}&accountName=${encodeURIComponent(bank.accountName)}`
       : null
 
     return (
-      <div className="card mb-3" key={o.id}>
+      <div className={`card mb-3${o.cancelled ? ' opacity-75' : ''}`} key={o.id}>
         <div className="card-body">
           <div className="d-flex justify-content-between align-items-start">
-            <div className="fw-semibold">Đơn #{idx + 1} — {o.fullName}</div>
-            {o.paid && <span className="badge text-bg-success">✓ Đã thanh toán</span>}
+            <div className={`fw-semibold${o.cancelled ? ' text-decoration-line-through' : ''}`}>
+              Đơn #{idx + 1} — {o.fullName}
+            </div>
+            {o.cancelled
+              ? <span className="badge text-bg-secondary">Đã hủy</span>
+              : o.paid && <span className="badge text-bg-success">✓ Đã thanh toán</span>}
           </div>
 
           <div className="small mt-2">
@@ -319,8 +325,12 @@ export default function CustomerOrderFlow({
           </div>
           {o.note && <div className="text-muted small mt-1">Ghi chú: {o.note}</div>}
 
-          {/* Đơn chưa thanh toán: cho Sửa/Xóa + QR. Đơn đã thanh toán: chỉ hiển thị. */}
-          {!o.paid && (
+          {o.cancelled && (
+            <div className="text-muted small mt-2">Đơn này đã bị hủy. Bạn có thể tạo đơn mới bên dưới.</div>
+          )}
+
+          {/* Đơn chưa thanh toán (và chưa hủy): cho Sửa/Xóa + QR. Đã thanh toán / đã hủy: chỉ hiển thị. */}
+          {!o.paid && !o.cancelled && (
             <>
               <div className="d-flex justify-content-end gap-2 mt-2">
                 <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => startEdit(o)} disabled={busy || completed}>
@@ -377,7 +387,7 @@ export default function CustomerOrderFlow({
 
           {canCreate && (
             <button type="button" className="btn btn-success w-100" onClick={startCreate} disabled={busy}>
-              {orders.length > 0 ? '➕ Tạo thêm đơn' : 'Đặt hàng'}
+              {orders.some((o) => !o.cancelled) ? '➕ Tạo thêm đơn' : 'Đặt hàng'}
             </button>
           )}
 

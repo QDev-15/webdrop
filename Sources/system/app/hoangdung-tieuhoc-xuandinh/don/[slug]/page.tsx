@@ -17,6 +17,16 @@ export default async function HoangDungOrderDetailPage({ params }: { params: Pro
   if (!session) notFound()
 
   const { slug } = await params
+
+  // Ngân hàng để sinh QR thanh toán cho chủ gửi khách (giống trang order công khai).
+  const admin = await prisma.hoangDungAdmin.findFirst({
+    orderBy: { id: 'asc' },
+    select: { sepayBankName: true, sepayBankCode: true, sepayAccountNo: true, sepayAccountName: true },
+  })
+  const bank = admin && admin.sepayBankName && admin.sepayBankCode && admin.sepayAccountNo && admin.sepayAccountName
+    ? { bankName: admin.sepayBankName, bankCode: admin.sepayBankCode, accountNo: admin.sepayAccountNo, accountName: admin.sepayAccountName }
+    : null
+
   const invoice = await prisma.hoangDungInvoice.findUnique({
     where: { publicSlug: slug },
     include: {
@@ -28,6 +38,7 @@ export default async function HoangDungOrderDetailPage({ params }: { params: Pro
 
   return (
     <OwnerDetailBoard
+      bank={bank}
       invoice={{
         id: invoice.id,
         publicSlug: invoice.publicSlug,
@@ -40,6 +51,7 @@ export default async function HoangDungOrderDetailPage({ params }: { params: Pro
           phone: o.phone,
           note: o.note,
           paid: o.paid,
+          cancelled: o.cancelled,
           paidVia: o.paidVia,
           paidAmount: o.paidAmount,
           items: o.items.map((oi) => ({ itemId: oi.itemId, quantity: oi.quantity })),

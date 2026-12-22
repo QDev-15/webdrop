@@ -1,22 +1,28 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { generateOrderToken, hashOrderToken } from '@/lib/hoangdungAuth'
+import { generateOrderToken, hashOrderToken, getHoangDungSession } from '@/lib/hoangdungAuth'
 import { validateHoangDungOrderInput } from '@/lib/hoangdungValidation'
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params
+
+  // CHỦ (đang đăng nhập hd_session) có thể đặt đơn hộ khách ngay trên trang chi tiết: bỏ qua
+  // khóa "đã chốt" và bỏ qua giới hạn "1 đơn treo/SĐT" (chủ chủ động thêm, tự chịu trách nhiệm).
+  const session = await getHoangDungSession()
+  const isOwner = !!session
 
   const invoice = await prisma.hoangDungInvoice.findUnique({
     where: { publicSlug: slug },
     include: { items: true },
   })
   if (!invoice) return NextResponse.json({ error: 'Không tìm thấy hóa đơn' }, { status: 404 })
-  if (invoice.completed) {
+  if (!isOwner && invoice.completed) {
     return NextResponse.json({ error: 'Đơn hàng đã hoàn thành — không thể đặt thêm' }, { status: 403 })
   }
 
   const body = await req.json().catch(() => null)
-  const result = validateHoangDungOrderInput(body)
+  // Chủ đặt hộ khách KHÔNG bắt buộc nhập SĐT (đơn tính theo tài khoản admin); khách thì bắt buộc.
+  const result = validateHoangDungOrderInput(body, { requirePhone: !isOwner })
   if (!result.ok) return NextResponse.json({ error: result.error }, { status: 400 })
 
   // Chặn itemId không thuộc hóa đơn này (vd đoán/ghép itemId của hóa đơn khác)
@@ -24,18 +30,20 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ slu
   const invalidItem = result.data.items.find((it) => !validItemIds.has(it.itemId))
   if (invalidItem) return NextResponse.json({ error: 'Mặt hàng không hợp lệ' }, { status: 400 })
 
-  // 1 SĐT đặt được NHIỀU đơn, NHƯNG chỉ khi KHÔNG còn đơn nào chưa thanh toán: phải thanh
-  // toán xong (hoặc được chủ hủy) đơn hiện tại rồi mới đặt đơn mới. Tránh 1 người tạo nhiều
-  // đơn treo chưa trả tiền. (Đơn đã hủy = đã xóa nên không tính; đơn đã paid thì không chặn.)
-  const unpaid = await prisma.hoangDungOrder.findFirst({
-    where: { invoiceId: invoice.id, phone: result.data.phone, paid: false },
-    select: { id: true },
-  })
-  if (unpaid) {
-    return NextResponse.json(
-      { error: 'Bạn đang có 1 đơn chưa thanh toán. Hãy thanh toán (hoặc nhờ chủ hủy) đơn đó trước khi đặt đơn mới.' },
-      { status: 409 }
-    )
+  // 1 SĐT đặt được NHIỀU đơn, NHƯNG chỉ khi MỌI đơn trước đều đã thanh toán HOẶC đã bị hủy.
+  // Tức là còn tồn tại 1 đơn vừa chưa thanh toán vừa chưa bị hủy thì chặn đặt đơn mới — tránh
+  // 1 người tạo nhiều đơn treo chưa trả tiền. (Đơn cancelled không tính; đơn paid không chặn.)
+  if (!isOwner) {
+    const unpaid = await prisma.hoangDungOrder.findFirst({
+      where: { invoiceId: invoice.id, phone: result.data.phone, paid: false, cancelled: false },
+      select: { id: true },
+    })
+    if (unpaid) {
+      return NextResponse.json(
+        { error: 'Bạn đang có 1 đơn chưa thanh toán. Hãy thanh toán (hoặc nhờ chủ hủy) đơn đó trước khi đặt đơn mới.' },
+        { status: 409 }
+      )
+    }
   }
 
   const token = generateOrderToken()
