@@ -25,6 +25,7 @@ interface InvoiceRow {
   totalAmount: number
   paidAmount: number
   orderCount: number
+  shareVersion: string
 }
 
 function formatThousands(n: number): string {
@@ -212,7 +213,8 @@ function InvoiceList() {
   }
 
   function handleCopyLink(inv: InvoiceRow) {
-    const url = `${window.location.origin}/hoangdung/${inv.publicSlug}`
+    // ?v=<hash nội dung> để Zalo/Facebook tự quét lại preview khi tên/mặt hàng/giá/avatar đổi.
+    const url = `${window.location.origin}/hoangdung/${inv.publicSlug}?v=${inv.shareVersion}`
     navigator.clipboard.writeText(url).then(() => {
       setCopiedId(inv.id)
       setTimeout(() => setCopiedId((cur) => (cur === inv.id ? null : cur)), 1800)

@@ -3,9 +3,25 @@ import { prisma } from '@/lib/prisma'
 import { getHoangDungSession, generatePublicSlug } from '@/lib/hoangdungAuth'
 import { validateHoangDungInvoiceInput } from '@/lib/hoangdungValidation'
 
+// Hash FNV-1a ngắn (base36) — dùng làm token phiên bản link chia sẻ (?v=...).
+// Khi nội dung preview đổi (tên/mặt hàng/giá/avatar) → hash đổi → Zalo/Facebook coi
+// là URL mới nên quét lại preview; nội dung không đổi → giữ nguyên để tận dụng cache.
+function shortHash(s: string): string {
+  let h = 0x811c9dc5
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return (h >>> 0).toString(36)
+}
+
 export async function GET() {
   const session = await getHoangDungSession()
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  // Avatar chủ ảnh hưởng preview MỌI hóa đơn → đưa vào token chia sẻ.
+  const admin = await prisma.hoangDungAdmin.findFirst({ orderBy: { id: 'asc' }, select: { avatarUrl: true } })
+  const avatarSig = admin?.avatarUrl ?? ''
 
   const invoices = await prisma.hoangDungInvoice.findMany({
     orderBy: { createdAt: 'desc' },
@@ -38,6 +54,8 @@ export async function GET() {
         orderedQuantity: orderedByItem[it.id] ?? 0,
         amount: it.unitPrice * (orderedByItem[it.id] ?? 0),
       }))
+      // Token phiên bản = hash nội dung quyết định preview (tên + mặt hàng/giá + avatar chủ).
+      const previewSig = `${inv.title}|${inv.items.map((it) => `${it.name}:${it.unitPrice}:${it.unit}`).join(',')}|${avatarSig}`
       return {
         id: inv.id,
         publicSlug: inv.publicSlug,
@@ -47,6 +65,7 @@ export async function GET() {
         totalAmount: items.reduce((sum, it) => sum + it.amount, 0),
         paidAmount,
         orderCount: inv._count.orders,
+        shareVersion: shortHash(previewSig),
       }
     }),
   })
