@@ -35,11 +35,13 @@ export default function CustomerOrderFlow({
   items,
   completed,
   bank,
+  showAllOrders = false,
 }: {
   slug: string
   items: Item[]
   completed: boolean
   bank: HoangDungBank | null
+  showAllOrders?: boolean
 }) {
   const [step, setStep] = useState<'phone' | 'order'>('phone')
   const [phone, setPhone] = useState('')
@@ -48,6 +50,8 @@ export default function CustomerOrderFlow({
   const [msg, setMsg] = useState('')
 
   const [orders, setOrders] = useState<SavedOrder[]>([])
+  // showAllOrders: đơn của TẤT CẢ mọi người (view-only trừ đơn nằm trong `orders` ở trên).
+  const [allOrders, setAllOrders] = useState<SavedOrder[]>([])
   // null = xem danh sách; 'new' = đang tạo đơn mới; number = đang sửa đơn id đó
   const [editing, setEditing] = useState<null | 'new' | number>(null)
   const [fullName, setFullName] = useState('')
@@ -104,6 +108,21 @@ export default function CustomerOrderFlow({
     return (data.orders ?? []) as SavedOrder[]
   }
 
+  // Đơn của TẤT CẢ mọi người cho hóa đơn này (không có SĐT, chỉ dùng để hiển thị view-only).
+  async function fetchAllOrders(): Promise<SavedOrder[] | null> {
+    const res = await fetch(`/api/hoangdung/public/${slug}`)
+    if (!res.ok) return null
+    const data = await res.json()
+    return (data.invoice?.orders ?? null) as SavedOrder[] | null
+  }
+
+  // fetchAllOrders lỗi mạng/5xx (hiếm): ưu tiên giữ bản cũ (board chỉ hơi cũ, tự khỏi ở lần
+  // poll kế tiếp) — chỉ khi CHƯA từng có dữ liệu (lần tải đầu) mới fallback về `list` (đơn
+  // của chính mình), để tránh board trống trơn làm người dùng tưởng mất đơn/QR của họ.
+  function applyAllOrders(all: SavedOrder[] | null, list: SavedOrder[]) {
+    setAllOrders((prev) => all ?? (prev.length ? prev : list))
+  }
+
   // Bước 1: nhập SĐT → tra cứu
   async function handleContinue(e: React.FormEvent) {
     e.preventDefault()
@@ -111,9 +130,13 @@ export default function CustomerOrderFlow({
     if (!isValidHoangDungPhone(phone)) return
     setBusy(true)
     try {
-      const list = await fetchOrders()
+      const [list, all] = await Promise.all([
+        fetchOrders(),
+        showAllOrders ? fetchAllOrders() : Promise.resolve(null),
+      ])
       if (list === null) { setError('Có lỗi xảy ra'); return }
       setOrders(list)
+      if (showAllOrders) applyAllOrders(all, list)
       // Chưa có đơn nào + đang mở nhận đơn → vào thẳng form đặt mới
       setEditing(list.length === 0 && !completed ? 'new' : null)
       setStep('order')
@@ -125,8 +148,12 @@ export default function CustomerOrderFlow({
   }
 
   async function reload() {
-    const list = await fetchOrders()
+    const [list, all] = await Promise.all([
+      fetchOrders(),
+      showAllOrders ? fetchAllOrders() : Promise.resolve(null),
+    ])
     if (list) setOrders(list)
+    if (showAllOrders && list) applyAllOrders(all, list)
   }
 
   // Đặt mới / cập nhật
@@ -180,14 +207,17 @@ export default function CustomerOrderFlow({
     }
   }
 
-  // Polling: tự cập nhật trạng thái "đã thanh toán" khi chủ/webhook xác nhận
+  // Polling: tự cập nhật trạng thái "đã thanh toán" khi chủ/webhook xác nhận.
+  // Chế độ showAllOrders luôn poll khi đang ở màn order (board của người khác cũng cần cập
+  // nhật theo thời gian thực, không chỉ phụ thuộc đơn CỦA MÌNH còn chưa trả hay không).
   const pollRef = useRef(reload)
   pollRef.current = reload
   useEffect(() => {
-    if (step !== 'order' || !hasUnpaid) return
+    if (step !== 'order') return
+    if (!showAllOrders && !hasUnpaid) return
     const id = setInterval(() => pollRef.current(), 5000)
     return () => clearInterval(id)
-  }, [step, hasUnpaid])
+  }, [step, hasUnpaid, showAllOrders])
 
   const phoneOk = isValidHoangDungPhone(phone)
 
@@ -302,6 +332,7 @@ export default function CustomerOrderFlow({
           <div className="d-flex justify-content-between align-items-start">
             <div className={`fw-semibold${o.cancelled ? ' text-decoration-line-through' : ''}`}>
               Đơn #{idx + 1} — {o.fullName}
+              {showAllOrders && <span className="badge text-bg-primary ms-2">Của bạn</span>}
             </div>
             {o.cancelled
               ? <span className="badge text-bg-secondary">Đã hủy</span>
@@ -358,6 +389,49 @@ export default function CustomerOrderFlow({
     )
   }
 
+  // ───────────────────────── 1 thẻ đơn của NGƯỜI KHÁC (chỉ hiện khi showAllOrders — view-only) ─────────────────────────
+  const renderOtherOrderCard = (o: SavedOrder, idx: number) => {
+    const amount = calcAmount(o.items)
+    return (
+      <div className={`card mb-3 bg-light${o.cancelled ? ' opacity-75' : ''}`} key={o.id}>
+        <div className="card-body">
+          <div className="d-flex justify-content-between align-items-start">
+            <div className={`fw-semibold${o.cancelled ? ' text-decoration-line-through' : ''}`}>
+              Đơn #{idx + 1} — {o.fullName}
+            </div>
+            {o.cancelled
+              ? <span className="badge text-bg-secondary">Đã hủy</span>
+              : o.paid
+                ? <span className="badge text-bg-success">✓ Đã thanh toán</span>
+                : <span className="badge text-bg-warning text-dark">Chưa thanh toán</span>}
+          </div>
+
+          <div className="small mt-2">
+            {o.items.map((oi) => {
+              const it = priceById.current[oi.itemId]
+              if (!it) return null
+              return (
+                <span key={oi.itemId} className="d-inline-block me-3">
+                  {it.name}: <strong>{oi.quantity}</strong> {it.unit}
+                </span>
+              )
+            })}
+          </div>
+          <div className="mt-1">
+            Tổng SL: <strong>{o.items.reduce((s, i) => s + i.quantity, 0)}</strong>
+            {' · '}Thành tiền: <strong>{formatThousands(amount)} đ</strong>
+          </div>
+          {o.note && <div className="text-muted small mt-1">Ghi chú: {o.note}</div>}
+        </div>
+      </div>
+    )
+  }
+
+  // showAllOrders: gộp đơn CỦA MÌNH (editable) + đơn CỦA MỌI NGƯỜI (view-only), theo đúng thứ
+  // tự đã trả về từ server (createdAt asc) — không showAllOrders thì giữ nguyên chỉ `orders`.
+  const ownIds = new Set(orders.map((o) => o.id))
+  const boardList = showAllOrders ? allOrders : orders
+
   // ───────────────────────── Màn order ─────────────────────────
   return (
     <div className="mx-auto" style={{ maxWidth: 560 }}>
@@ -365,7 +439,7 @@ export default function CustomerOrderFlow({
         <button
           type="button"
           className="btn btn-sm btn-link px-0"
-          onClick={() => { setStep('phone'); setOrders([]); setEditing(null); resetForm(); setError(''); setMsg('') }}
+          onClick={() => { setStep('phone'); setOrders([]); setAllOrders([]); setEditing(null); resetForm(); setError(''); setMsg('') }}
         >
           ← Đổi số điện thoại
         </button>
@@ -383,7 +457,7 @@ export default function CustomerOrderFlow({
             <div className="alert alert-secondary">Đơn hàng đã chốt — không thể đặt thêm.</div>
           )}
 
-          {orders.map((o, idx) => renderOrderCard(o, idx))}
+          {boardList.map((o, idx) => (ownIds.has(o.id) ? renderOrderCard(o, idx) : renderOtherOrderCard(o, idx)))}
 
           {canCreate && (
             <button type="button" className="btn btn-success w-100" onClick={startCreate} disabled={busy}>

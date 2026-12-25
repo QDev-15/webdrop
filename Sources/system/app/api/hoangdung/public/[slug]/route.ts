@@ -40,6 +40,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ slu
         phone: isOwner ? o.phone : null,
         note: o.note,
         paid: o.paid,
+        cancelled: o.cancelled,
         items: o.items.map((oi) => ({ itemId: oi.itemId, quantity: oi.quantity })),
       })),
     },
