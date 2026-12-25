@@ -1,3 +1,5 @@
+import { slugify } from './slugify'
+
 export const HOANGDUNG_MAX_PRICE = 1_000_000_000 // 1 tỷ đ — dưới xa giới hạn INTEGER Postgres (~2.14 tỷ)
 export const HOANGDUNG_MAX_QUANTITY = 1_000_000
 export const HOANGDUNG_MAX_ITEMS = 30
@@ -83,6 +85,26 @@ export function validateHoangDungBankInput(
     return { ok: false, error: 'Số tài khoản chỉ gồm 4–30 chữ số' }
   }
   return { ok: true, data: { bankName, bankCode, accountNo, accountName } }
+}
+
+// Bỏ dấu tiếng Việt trước khi slugify — riêng cho alias vì input thường là tên người/tên
+// trường có dấu (VD "Cô Lan Tiểu học Xuân Đỉnh"). KHÔNG sửa slugify() dùng chung (templates/
+// posts/CV...) để tránh đổi hành vi slug ở những nơi khác ngoài phạm vi tính năng này.
+function stripVietnameseDiacritics(input: string): string {
+  return input
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+}
+
+// Alias URL riêng của tenant (route /quan-ly-hoa-don/[alias]) — tự đặt/đổi trong Hồ sơ.
+// Chuẩn hóa qua slugify() dùng chung toàn hệ thống (lowercase-kebab) sau khi bỏ dấu —
+// tránh 2 alias chỉ lệch case/ký tự đặc biệt. Trả '' nếu input không tạo ra được alias
+// hợp lệ (rỗng, quá ngắn, hoặc toàn ký tự đặc biệt).
+export function normalizeHoangDungAlias(raw: string): string {
+  const s = slugify(stripVietnameseDiacritics(raw.slice(0, 100))).slice(0, 50)
+  return s.length >= 2 ? s : ''
 }
 
 export interface HoangDungOrderItemInput {

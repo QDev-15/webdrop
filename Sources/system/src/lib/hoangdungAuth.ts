@@ -1,6 +1,7 @@
 import { createHmac, createHash, randomBytes, timingSafeEqual } from 'crypto'
 import { cookies } from 'next/headers'
 import { hashPassword, verifyPassword } from './auth'
+import { prisma } from './prisma'
 
 // Session riêng cho tính năng "Hóa đơn bánh chưng Tết" (route /hoangdung-tieuhoc-xuandinh)
 // — hoàn toàn tách biệt khỏi wd_session (admin) và wd_account_session (khách hàng).
@@ -62,11 +63,19 @@ export function getHoangDungSessionCookieOptions() {
   }
 }
 
+// Kiểm tra thêm `active` từ DB (không chỉ verify chữ ký token) — để khóa tài khoản từ
+// webdrop admin có hiệu lực NGAY lập tức, kể cả với phiên đăng nhập cũ còn hạn cookie.
 export async function getHoangDungSession(): Promise<HoangDungSessionPayload | null> {
   const cookieStore = await cookies()
   const token = cookieStore.get(COOKIE_NAME)?.value
   if (!token) return null
-  return verifyHoangDungSessionToken(token)
+  const payload = verifyHoangDungSessionToken(token)
+  if (!payload) return null
+
+  const admin = await prisma.hoangDungAdmin.findUnique({ where: { id: payload.id }, select: { active: true } })
+  if (!admin || !admin.active) return null
+
+  return payload
 }
 
 export const HOANGDUNG_COOKIE_NAME = COOKIE_NAME

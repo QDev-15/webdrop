@@ -23,9 +23,13 @@ export async function POST(req: NextRequest) {
   if (!admin || !verifyPassword(password, admin.password)) {
     return NextResponse.json({ error: 'Sai tên đăng nhập hoặc mật khẩu' }, { status: 401 })
   }
+  if (!admin.active) {
+    return NextResponse.json({ error: 'Tài khoản đã bị khóa' }, { status: 403 })
+  }
 
   const token = createHoangDungSessionToken({ id: admin.id, username: admin.username })
-  const res = NextResponse.json({ ok: true })
+  // Trả alias để client điều hướng đúng URL riêng của tenant (/quan-ly-hoa-don/[alias]).
+  const res = NextResponse.json({ ok: true, alias: admin.alias })
   res.cookies.set({ ...getHoangDungSessionCookieOptions(), value: token })
   return res
 }

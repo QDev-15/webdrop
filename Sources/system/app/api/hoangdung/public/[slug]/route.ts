@@ -18,6 +18,10 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ slu
   })
   if (!invoice) return NextResponse.json({ error: 'Không tìm thấy hóa đơn' }, { status: 404 })
 
+  // Multi-tenant: SĐT khách là dữ liệu riêng tư — chỉ trả cho ĐÚNG chủ hóa đơn này,
+  // không phải bất kỳ ai đang đăng nhập (tenant khác không được thấy SĐT của người lạ).
+  const isOwner = session?.id === invoice.ownerId
+
   // Không trả tokenHash ra ngoài — đó là bí mật dùng để xác thực xóa đơn.
   return NextResponse.json({
     invoice: {
@@ -33,7 +37,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ slu
       orders: invoice.orders.map((o) => ({
         id: o.id,
         fullName: o.fullName,
-        phone: session ? o.phone : null,
+        phone: isOwner ? o.phone : null,
         note: o.note,
         paid: o.paid,
         items: o.items.map((oi) => ({ itemId: oi.itemId, quantity: oi.quantity })),

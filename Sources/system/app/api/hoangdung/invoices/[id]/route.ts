@@ -15,8 +15,8 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   const invoiceId = parseInt(id, 10)
   if (!Number.isInteger(invoiceId)) return NextResponse.json({ error: 'ID không hợp lệ' }, { status: 400 })
 
-  const invoice = await prisma.hoangDungInvoice.findUnique({
-    where: { id: invoiceId },
+  const invoice = await prisma.hoangDungInvoice.findFirst({
+    where: { id: invoiceId, ownerId: session.id },
     select: {
       completed: true,
       orders: {
@@ -48,8 +48,8 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
 
   try {
     const invoice = await prisma.$transaction(async (tx) => {
-      const existing = await tx.hoangDungInvoice.findUnique({
-        where: { id: invoiceId },
+      const existing = await tx.hoangDungInvoice.findFirst({
+        where: { id: invoiceId, ownerId: session.id },
         include: { items: true },
       })
       if (!existing) throw new InvoiceNotFoundError()
@@ -116,7 +116,11 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   }
 
   try {
-    await prisma.hoangDungInvoice.update({ where: { id: invoiceId }, data: { completed } })
+    const result = await prisma.hoangDungInvoice.updateMany({
+      where: { id: invoiceId, ownerId: session.id },
+      data: { completed },
+    })
+    if (result.count === 0) return NextResponse.json({ error: 'Không tìm thấy hóa đơn' }, { status: 404 })
     return NextResponse.json({ ok: true, completed })
   } catch {
     return NextResponse.json({ error: 'Không tìm thấy hóa đơn' }, { status: 404 })

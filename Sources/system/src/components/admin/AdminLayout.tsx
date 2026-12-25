@@ -83,6 +83,9 @@ export default function AdminLayout({ children, title }: { children: React.React
           <Link href="/admin/users" className={`sb-link${pathname === '/admin/users' ? ' active' : ''}`}>
             <span className="sb-link-icon">🔐</span>Người dùng
           </Link>
+          <Link href="/admin/hoangdung-users" className={`sb-link${pathname === '/admin/hoangdung-users' ? ' active' : ''}`}>
+            <span className="sb-link-icon">🧧</span>Tài khoản Quản lý hóa đơn
+          </Link>
           <Link href="/" className="sb-link">
             <span className="sb-link-icon">🌐</span>Xem trang web
           </Link>

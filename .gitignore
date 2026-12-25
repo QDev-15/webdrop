@@ -16,7 +16,8 @@ Sources/system/.env.local
 *.db
 *.db-shm
 *.db-wal
-
+# Video-agent
+video-agent/
 # Build output
 Sources/products/goi-b/frontend/dist/
 

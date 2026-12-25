@@ -867,18 +867,33 @@ enum DiscountType {
 }
 
 // ─── Tính năng độc lập "Hóa đơn bánh chưng Tết" — route /hoangdung-tieuhoc-xuandinh
-// Hoàn toàn tách biệt khỏi User/CustomerAccount/Order — 1 tài khoản quản trị riêng,
+// Hoàn toàn tách biệt khỏi User/CustomerAccount/Order — tài khoản quản trị RIÊNG,
 // không liên quan nghiệp vụ webdrop.store. Xem CLAUDE.md mục Ghi chú kỹ thuật.
+// Mỗi dòng = 1 "tenant" (người dùng) — multi-tenant kể từ 2026-12-24: tài khoản do
+// webdrop admin (superadmin) tạo qua /admin/hoangdung-users, mỗi người chỉ quản lý
+// hóa đơn của riêng mình (xem HoangDungInvoice.ownerId).
 model HoangDungAdmin {
   id               Int      @id @default(autoincrement())
   username         String   @unique
   password         String
+  // Khóa đăng nhập (do webdrop admin bật/tắt) — KHÔNG xóa tài khoản/dữ liệu.
+  active           Boolean  @default(true)
+  // Alias URL riêng (route /quan-ly-hoa-don/[alias]) — tách biệt username, tenant tự đặt/đổi
+  // trong Hồ sơ. Gán mặc định (slugify(username)) lúc tạo tài khoản, không được rỗng/trùng.
+  alias            String   @unique
   avatarUrl        String?  @map("avatar_url")
   sepayBankName    String?  @map("sepay_bank_name")
   sepayBankCode    String?  @map("sepay_bank_code")
   sepayAccountNo   String?  @map("sepay_account_no")
   sepayAccountName String?  @map("sepay_account_name")
+  // API Key SePay RIÊNG của người dùng này (tùy chọn) — tự đăng ký SePay + liên kết
+  // ngân hàng của chính họ thì tự động xác nhận thanh toán riêng cho họ (xem webhook
+  // sepay/route.ts). Không điền thì mặc định dùng chung ngân hàng/API Key hệ thống.
+  // Lưu plaintext (bắt buộc, cần so khớp y hệt header Authorization) — không trả về
+  // nguyên văn cho client sau khi lưu.
+  sepayApiKey      String?  @map("sepay_api_key")
   createdAt        DateTime @default(now()) @map("created_at")
+  invoices         HoangDungInvoice[]
 
   @@map("hoang_dung_admins")
   @@schema("webdrop")
@@ -888,16 +903,21 @@ model HoangDungAdmin {
 // "Bánh chưng Tết") — mỗi mặt hàng có đơn giá/đơn vị/số lượng mục tiêu riêng.
 // publicSlug (random, không đoán được) dùng cho link công khai /hoangdung/[slug] —
 // tránh dò ID tuần tự xem được hóa đơn không được chia sẻ cho mình.
+// ownerId: mỗi hóa đơn thuộc về ĐÚNG 1 tenant — mọi API phải lọc/kiểm tra theo cột
+// này (xem CLAUDE.md mục multi-tenant).
 model HoangDungInvoice {
   id         Int      @id @default(autoincrement())
+  ownerId    Int      @map("owner_id")
   publicSlug String   @unique @map("public_slug")
   title      String
   completed  Boolean  @default(false)
   createdAt  DateTime @default(now()) @map("created_at")
   updatedAt  DateTime @updatedAt @map("updated_at")
+  owner      HoangDungAdmin         @relation(fields: [ownerId], references: [id])
   items      HoangDungInvoiceItem[]
   orders     HoangDungOrder[]
 
+  @@index([ownerId])
   @@map("hoang_dung_invoices")
   @@schema("webdrop")
 }

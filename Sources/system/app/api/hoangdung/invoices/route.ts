@@ -19,11 +19,13 @@ export async function GET() {
   const session = await getHoangDungSession()
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  // Avatar chủ ảnh hưởng preview MỌI hóa đơn → đưa vào token chia sẻ.
-  const admin = await prisma.hoangDungAdmin.findFirst({ orderBy: { id: 'asc' }, select: { avatarUrl: true } })
+  // Avatar của CHÍNH người đang đăng nhập ảnh hưởng preview hóa đơn của họ → đưa vào token chia sẻ.
+  const admin = await prisma.hoangDungAdmin.findUnique({ where: { id: session.id }, select: { avatarUrl: true } })
   const avatarSig = admin?.avatarUrl ?? ''
 
+  // Multi-tenant: chỉ liệt kê hóa đơn của CHÍNH người đang đăng nhập.
   const invoices = await prisma.hoangDungInvoice.findMany({
+    where: { ownerId: session.id },
     orderBy: { createdAt: 'desc' },
     include: {
       items: { orderBy: { sortOrder: 'asc' } },
@@ -81,6 +83,7 @@ export async function POST(req: NextRequest) {
 
   const invoice = await prisma.hoangDungInvoice.create({
     data: {
+      ownerId: session.id,
       title: result.data.title,
       publicSlug: generatePublicSlug(),
       items: {

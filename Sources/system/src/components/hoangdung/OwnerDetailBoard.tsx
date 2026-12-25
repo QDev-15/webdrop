@@ -38,7 +38,7 @@ export interface OwnerInvoiceData {
 // ─── Trang CHI TIẾT (chỉ chủ, route riêng owner-gated): xem toàn bộ đơn + 1 cột "Thao tác" gộp
 //     (QR / Thanh toán / Hủy). Chủ có thể đặt đơn hộ khách ngay tại đây. Giao dịch đã trả qua
 //     SePay hiện badge "Sepayed" và ẩn mọi nút. Poll trạng thái để bắt thanh toán QR tự động. ───
-export default function OwnerDetailBoard({ invoice: initial, bank }: { invoice: OwnerInvoiceData; bank: HoangDungBank | null }) {
+export default function OwnerDetailBoard({ invoice: initial, bank, alias }: { invoice: OwnerInvoiceData; bank: HoangDungBank | null; alias: string }) {
   const [invoice, setInvoice] = useState(initial)
   const [busy, setBusy] = useState(false)
 
@@ -321,7 +321,7 @@ export default function OwnerDetailBoard({ invoice: initial, bank }: { invoice: 
     if (!url || !bank) return
     const amount = orderTotal(o)
     const text =
-      `Thanh toán đơn bánh chưng — ${o.fullName}\n` +
+      `Thanh toán đơn hàng — ${o.fullName}\n` +
       `Số tiền: ${formatThousands(amount)}đ\n` +
       `${bank.bankName} - ${bank.accountNo} - ${bank.accountName}\n` +
       `Nội dung chuyển khoản: HD${o.id}\n` +
@@ -329,7 +329,7 @@ export default function OwnerDetailBoard({ invoice: initial, bank }: { invoice: 
     setShareMsg('')
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
-        await navigator.share({ title: 'Thanh toán đơn bánh chưng', text, url })
+        await navigator.share({ title: 'Thanh toán đơn hàng', text, url })
         return
       } catch (e) {
         if (e instanceof Error && e.name === 'AbortError') return // người dùng tự hủy hộp chia sẻ
@@ -395,7 +395,7 @@ export default function OwnerDetailBoard({ invoice: initial, bank }: { invoice: 
   return (
     <div className="container py-4" style={{ maxWidth: 1100 }}>
       <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
-        <Link href="/hoangdung-tieuhoc-xuandinh" className="btn btn-sm btn-outline-secondary">
+        <Link href={`/quan-ly-hoa-don/${alias}`} className="btn btn-sm btn-outline-secondary">
           ← Về danh sách hóa đơn
         </Link>
         <div className="d-flex align-items-center gap-2">

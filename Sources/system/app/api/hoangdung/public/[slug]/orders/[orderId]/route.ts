@@ -64,11 +64,12 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ s
   const orderIdNum = parseInt(orderId, 10)
   if (!Number.isInteger(orderIdNum)) return NextResponse.json({ error: 'ID không hợp lệ' }, { status: 400 })
 
-  // CHỦ (đang đăng nhập) được "Hủy đơn" bất kỳ — kể cả khi hóa đơn đã chốt (sửa đơn đặt nhầm).
+  // CHỦ (đang đăng nhập, ĐÚNG là chủ của hóa đơn này) được "Hủy đơn" bất kỳ — kể cả khi hóa
+  // đơn đã chốt (sửa đơn đặt nhầm). Multi-tenant: tenant khác đăng nhập không được quyền này.
   const session = await getHoangDungSession()
-  const invoiceOwner = await prisma.hoangDungInvoice.findUnique({ where: { publicSlug: slug }, select: { id: true } })
+  const invoiceOwner = await prisma.hoangDungInvoice.findUnique({ where: { publicSlug: slug }, select: { id: true, ownerId: true } })
   if (!invoiceOwner) return NextResponse.json({ error: 'Không tìm thấy hóa đơn' }, { status: 404 })
-  if (session) {
+  if (session?.id === invoiceOwner.ownerId) {
     const target = await prisma.hoangDungOrder.findFirst({
       where: { id: orderIdNum, invoiceId: invoiceOwner.id },
       select: { id: true, paid: true },
@@ -121,8 +122,10 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ sl
   const cancelled = body?.cancelled
   const paid = body?.paid
 
-  const invoice = await prisma.hoangDungInvoice.findUnique({ where: { publicSlug: slug }, select: { id: true } })
+  const invoice = await prisma.hoangDungInvoice.findUnique({ where: { publicSlug: slug }, select: { id: true, ownerId: true } })
   if (!invoice) return NextResponse.json({ error: 'Không tìm thấy hóa đơn' }, { status: 404 })
+  // Multi-tenant: CHỈ đúng chủ của hóa đơn này mới được tích thanh toán/hủy đơn.
+  if (invoice.ownerId !== session.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 403 })
 
   // ── HỦY / khôi phục đơn (soft-cancel) ──
   if (typeof cancelled === 'boolean') {

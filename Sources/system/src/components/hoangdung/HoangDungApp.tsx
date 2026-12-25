@@ -54,7 +54,9 @@ function LoginForm() {
         setError(data.error || 'Đăng nhập thất bại')
         return
       }
-      router.refresh()
+      // Chuyển sang URL riêng của tài khoản (/quan-ly-hoa-don/[alias]) thay vì refresh tại chỗ
+      // — dù đang đứng ở /quan-ly-hoa-don chung hay nhầm alias của người khác.
+      router.push(data.alias ? `/quan-ly-hoa-don/${data.alias}` : '/quan-ly-hoa-don')
     } catch {
       setError('Không kết nối được tới máy chủ')
     } finally {
@@ -101,7 +103,7 @@ function LoginForm() {
   )
 }
 
-function InvoiceList() {
+function InvoiceList({ alias }: { alias: string }) {
   const router = useRouter()
   const [invoices, setInvoices] = useState<InvoiceRow[] | null>(null)
   const [modalInitial, setModalInitial] = useState<HoangDungInvoiceForm | null | undefined>(undefined)
@@ -206,7 +208,7 @@ function InvoiceList() {
       ],
     }]
     const body =
-      `<h1>Danh sách hóa đơn — Hoàng Dũng</h1>` +
+      `<h1>Danh sách hóa đơn</h1>` +
       `<p class="printed-at">In lúc: ${escapeHtml(new Date().toLocaleString('vi-VN'))}</p>` +
       buildTableHtml(headers, bodyRows, footRows)
     printHtml('Danh sách hóa đơn', body)
@@ -253,7 +255,7 @@ function InvoiceList() {
       </button>
       <a
         className="btn btn-sm btn-outline-info"
-        href={`/hoangdung-tieuhoc-xuandinh/don/${inv.publicSlug}`}
+        href={`/quan-ly-hoa-don/${alias}/don/${inv.publicSlug}`}
         target="_blank"
         rel="noopener noreferrer"
       >
@@ -383,7 +385,7 @@ function InvoiceList() {
   )
 }
 
-function LoggedIn() {
+function LoggedIn({ alias }: { alias: string }) {
   const router = useRouter()
   const [tab, setTab] = useState<'invoices' | 'profile'>('invoices')
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null)
@@ -405,7 +407,7 @@ function LoggedIn() {
   return (
     <div className="container py-4" style={{ maxWidth: 1200 }}>
       <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
-        <h1 className="h4 mb-0">🧧 Quản lý hóa đơn — Hoàng Dũng</h1>
+        <h1 className="h4 mb-0">🧧 Quản lý hóa đơn</h1>
         <div className="d-flex align-items-center gap-2">
           {avatarUrl
             ? <img src={avatarUrl} alt="avatar" className="rounded-circle" style={{ width: 36, height: 36, objectFit: 'cover' }} />
@@ -427,12 +429,12 @@ function LoggedIn() {
         </li>
       </ul>
 
-      {tab === 'invoices' ? <InvoiceList /> : <ProfilePanel onProfileChange={loadHeader} />}
+      {tab === 'invoices' ? <InvoiceList alias={alias} /> : <ProfilePanel onProfileChange={loadHeader} />}
     </div>
   )
 }
 
-export default function HoangDungApp({ isLoggedIn }: { isLoggedIn: boolean }) {
-  if (!isLoggedIn) return <LoginForm />
-  return <LoggedIn />
+export default function HoangDungApp({ isLoggedIn, alias }: { isLoggedIn: boolean; alias: string | null }) {
+  if (!isLoggedIn || !alias) return <LoginForm />
+  return <LoggedIn alias={alias} />
 }

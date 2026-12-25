@@ -6,16 +6,18 @@ import { validateHoangDungOrderInput } from '@/lib/hoangdungValidation'
 export async function POST(req: NextRequest, { params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params
 
-  // CHỦ (đang đăng nhập hd_session) có thể đặt đơn hộ khách ngay trên trang chi tiết: bỏ qua
-  // khóa "đã chốt" và bỏ qua giới hạn "1 đơn treo/SĐT" (chủ chủ động thêm, tự chịu trách nhiệm).
+  // CHỦ (đang đăng nhập hd_session, ĐÚNG là chủ của hóa đơn này) có thể đặt đơn hộ khách ngay
+  // trên trang chi tiết: bỏ qua khóa "đã chốt" và giới hạn "1 đơn treo/SĐT". Multi-tenant: một
+  // tenant KHÁC đang đăng nhập không được hưởng quyền này trên hóa đơn không phải của họ.
   const session = await getHoangDungSession()
-  const isOwner = !!session
 
   const invoice = await prisma.hoangDungInvoice.findUnique({
     where: { publicSlug: slug },
     include: { items: true },
   })
   if (!invoice) return NextResponse.json({ error: 'Không tìm thấy hóa đơn' }, { status: 404 })
+
+  const isOwner = session?.id === invoice.ownerId
   if (!isOwner && invoice.completed) {
     return NextResponse.json({ error: 'Đơn hàng đã hoàn thành — không thể đặt thêm' }, { status: 403 })
   }

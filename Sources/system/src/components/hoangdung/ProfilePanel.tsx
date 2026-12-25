@@ -1,6 +1,8 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import { useRouter } from 'next/navigation'
+import { normalizeHoangDungAlias } from '@/lib/hoangdungValidation'
 
 interface BankForm {
   bankName: string
@@ -12,10 +14,17 @@ interface BankForm {
 const EMPTY_BANK: BankForm = { bankName: '', bankCode: '', accountNo: '', accountName: '' }
 
 export default function ProfilePanel({ onProfileChange }: { onProfileChange?: () => void }) {
+  const router = useRouter()
   const [username, setUsername] = useState('')
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null)
   const [bank, setBank] = useState<BankForm>(EMPTY_BANK)
   const [loaded, setLoaded] = useState(false)
+
+  // Alias / URL quản lý riêng (/quan-ly-hoa-don/[alias])
+  const [alias, setAlias] = useState('')
+  const [aliasInput, setAliasInput] = useState('')
+  const [savingAlias, setSavingAlias] = useState(false)
+  const [aliasMsg, setAliasMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
 
   // Avatar
   const fileRef = useRef<HTMLInputElement>(null)
@@ -35,13 +44,22 @@ export default function ProfilePanel({ onProfileChange }: { onProfileChange?: ()
   const [bankMsg, setBankMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
   const [savingBank, setSavingBank] = useState(false)
 
+  // SePay API Key riêng (tùy chọn) — tự động xác nhận thanh toán vào ngân hàng của chính mình
+  const [hasSepayApiKey, setHasSepayApiKey] = useState(false)
+  const [sepayApiKeyInput, setSepayApiKeyInput] = useState('')
+  const [savingApiKey, setSavingApiKey] = useState(false)
+  const [apiKeyMsg, setApiKeyMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
+
   async function loadProfile() {
     const res = await fetch('/api/hoangdung/profile')
     if (!res.ok) return
     const data = await res.json()
     setUsername(data.profile.username)
+    setAlias(data.profile.alias)
+    setAliasInput(data.profile.alias)
     setAvatarUrl(data.profile.avatarUrl)
     setBank(data.profile.bank ?? EMPTY_BANK)
+    setHasSepayApiKey(!!data.profile.hasSepayApiKey)
     setLoaded(true)
   }
 
@@ -95,6 +113,30 @@ export default function ProfilePanel({ onProfileChange }: { onProfileChange?: ()
     }
   }
 
+  const aliasPreview = normalizeHoangDungAlias(aliasInput)
+
+  async function handleSaveAlias(e: React.FormEvent) {
+    e.preventDefault()
+    setAliasMsg(null)
+    if (aliasPreview.length < 2) return setAliasMsg({ type: 'err', text: 'Alias cần ít nhất 2 ký tự chữ/số' })
+    setSavingAlias(true)
+    try {
+      const res = await fetch('/api/hoangdung/profile', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ alias: aliasInput }),
+      })
+      const data = await res.json()
+      if (!res.ok) { setAliasMsg({ type: 'err', text: data.error || 'Có lỗi xảy ra' }); return }
+      setAliasMsg({ type: 'ok', text: 'Đã đổi URL quản lý — đang chuyển sang URL mới...' })
+      router.push(`/quan-ly-hoa-don/${data.alias}`)
+    } catch {
+      setAliasMsg({ type: 'err', text: 'Không kết nối được tới máy chủ' })
+    } finally {
+      setSavingAlias(false)
+    }
+  }
+
   async function handleSyncSepay() {
     setBankMsg(null)
     if (!apiKey.trim()) return setBankMsg({ type: 'err', text: 'Nhập SePay API Access để đồng bộ' })
@@ -139,6 +181,33 @@ export default function ProfilePanel({ onProfileChange }: { onProfileChange?: ()
   function clearBank() {
     setBank(EMPTY_BANK)
     setBankMsg({ type: 'ok', text: 'Đã xóa trên form — bấm "Lưu ngân hàng" để xác nhận xóa' })
+  }
+
+  async function saveSepayApiKey(value: string) {
+    setApiKeyMsg(null)
+    setSavingApiKey(true)
+    try {
+      const res = await fetch('/api/hoangdung/profile', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sepayApiKey: value }),
+      })
+      const data = await res.json()
+      if (!res.ok) { setApiKeyMsg({ type: 'err', text: data.error || 'Có lỗi xảy ra' }); return }
+      setHasSepayApiKey(!!value.trim())
+      setSepayApiKeyInput('')
+      setApiKeyMsg({ type: 'ok', text: value.trim() ? 'Đã lưu API Key riêng' : 'Đã xóa API Key riêng' })
+    } catch {
+      setApiKeyMsg({ type: 'err', text: 'Không kết nối được tới máy chủ' })
+    } finally {
+      setSavingApiKey(false)
+    }
+  }
+
+  function handleSaveApiKey(e: React.FormEvent) {
+    e.preventDefault()
+    if (!sepayApiKeyInput.trim()) return setApiKeyMsg({ type: 'err', text: 'Nhập API Key trước khi lưu' })
+    saveSepayApiKey(sepayApiKeyInput)
   }
 
   function updateBank(patch: Partial<BankForm>) {
@@ -203,6 +272,39 @@ export default function ProfilePanel({ onProfileChange }: { onProfileChange?: ()
           </div>
         </div>
 
+        {/* Alias / URL quản lý riêng */}
+        <div className="card mb-4">
+          <div className="card-body">
+            <h6 className="card-title mb-1">URL quản lý riêng</h6>
+            <p className="text-muted small mb-3">
+              Đây là đường dẫn bạn dùng để đăng nhập quản lý hóa đơn của riêng mình. Đặt tên dễ nhớ
+              (VD tên bạn hoặc tên lớp/cửa hàng) — đổi được bất cứ lúc nào, hệ thống sẽ tự chuyển
+              sang URL mới ngay sau khi lưu.
+            </p>
+            {aliasMsg && <div className={`alert py-2 ${aliasMsg.type === 'ok' ? 'alert-success' : 'alert-danger'}`}>{aliasMsg.text}</div>}
+            <div className="mb-2 small text-muted">
+              URL hiện tại: <code>/quan-ly-hoa-don/{alias}</code>
+            </div>
+            <form onSubmit={handleSaveAlias}>
+              <label className="form-label" htmlFor="alias-input">Alias / tên hiển thị trong URL</label>
+              <input
+                id="alias-input"
+                className="form-control"
+                value={aliasInput}
+                onChange={(e) => setAliasInput(e.target.value)}
+                maxLength={100}
+                placeholder="VD: Cô Lan Tiểu học Xuân Đỉnh"
+              />
+              <div className="form-text">
+                URL sẽ là: <code>/quan-ly-hoa-don/{aliasPreview || '…'}</code>
+              </div>
+              <button type="submit" className="btn btn-success btn-sm mt-2" disabled={savingAlias || aliasPreview === alias}>
+                {savingAlias ? 'Đang lưu...' : 'Lưu URL mới'}
+              </button>
+            </form>
+          </div>
+        </div>
+
         {/* Ngân hàng (SePay) */}
         <div className="card">
           <div className="card-body">
@@ -256,6 +358,49 @@ export default function ProfilePanel({ onProfileChange }: { onProfileChange?: ()
                 <img src={qrUrl} alt="VietQR" style={{ maxWidth: 200, border: '1px solid #eee', borderRadius: 8 }} />
               </div>
             )}
+          </div>
+        </div>
+
+        {/* API Key SePay riêng (tùy chọn) */}
+        <div className="card mt-4">
+          <div className="card-body">
+            <h6 className="card-title mb-1">Tự động xác nhận thanh toán riêng (tùy chọn)</h6>
+            <p className="text-muted small mb-3">
+              Mặc định mọi người dùng chung ngân hàng hệ thống — tự động xác nhận thanh toán ngay.
+              Nếu bạn muốn khách chuyển thẳng vào ngân hàng CỦA RIÊNG bạn (đã điền ở trên) và vẫn
+              được tự động xác nhận, hãy tự đăng ký 1 tài khoản tại <strong>sepay.vn</strong>, liên kết
+              đúng ngân hàng đó, cấu hình Webhook URL trỏ về hệ thống này, rồi dán API Key SePay họ
+              cấp cho bạn vào đây. Không điền thì vẫn dùng chung ngân hàng hệ thống bình thường.
+            </p>
+            {apiKeyMsg && <div className={`alert py-2 ${apiKeyMsg.type === 'ok' ? 'alert-success' : 'alert-danger'}`}>{apiKeyMsg.text}</div>}
+            <div className="mb-2">
+              <span className={`badge ${hasSepayApiKey ? 'text-bg-success' : 'text-bg-secondary'}`}>
+                {hasSepayApiKey ? 'Đã cấu hình ✓' : 'Chưa cấu hình'}
+              </span>
+            </div>
+            <form onSubmit={handleSaveApiKey}>
+              <label className="form-label" htmlFor="sepay-api-key">API Key SePay riêng của bạn</label>
+              <div className="input-group input-group-sm">
+                <input
+                  id="sepay-api-key"
+                  type="password"
+                  className="form-control"
+                  placeholder={hasSepayApiKey ? 'Đã lưu — nhập key mới để thay thế' : 'Dán API Key từ sepay.vn'}
+                  value={sepayApiKeyInput}
+                  onChange={(e) => setSepayApiKeyInput(e.target.value)}
+                  maxLength={200}
+                  autoComplete="off"
+                />
+                <button type="submit" className="btn btn-success" disabled={savingApiKey}>
+                  {savingApiKey ? 'Đang lưu...' : 'Lưu'}
+                </button>
+                {hasSepayApiKey && (
+                  <button type="button" className="btn btn-outline-danger" disabled={savingApiKey} onClick={() => saveSepayApiKey('')}>
+                    Xóa
+                  </button>
+                )}
+              </div>
+            </form>
           </div>
         </div>
       </div>

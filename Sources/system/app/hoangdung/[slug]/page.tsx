@@ -19,15 +19,14 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
 
   const invoice = await prisma.hoangDungInvoice.findUnique({
     where: { publicSlug: slug },
-    include: { items: { orderBy: { sortOrder: 'asc' } } },
+    include: {
+      items: { orderBy: { sortOrder: 'asc' } },
+      owner: { select: { avatarUrl: true } },
+    },
   })
   if (!invoice) return { robots: noIndex }
 
-  const admin = await prisma.hoangDungAdmin.findFirst({
-    orderBy: { id: 'asc' },
-    select: { avatarUrl: true },
-  })
-  const avatar = admin?.avatarUrl && /^https?:\/\//.test(admin.avatarUrl) ? admin.avatarUrl : null
+  const avatar = invoice.owner.avatarUrl && /^https?:\/\//.test(invoice.owner.avatarUrl) ? invoice.owner.avatarUrl : null
 
   const itemsLine = invoice.items.map((it) => `${it.name}: ${fmtThousands(it.unitPrice)}đ/${it.unit}`).join(' • ')
   const title = invoice.title
@@ -59,21 +58,21 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
 export default async function HoangDungOrderPage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params
 
-  // Ngân hàng để sinh QR thanh toán — lấy từ hồ sơ chủ (tính năng 1 chủ sở hữu; nếu sau này
-  // nhiều admin cần link invoice→admin, xem CLAUDE.md). Chỉ trả khi đã cấu hình đủ 4 field.
-  const admin = await prisma.hoangDungAdmin.findFirst({
-    orderBy: { id: 'asc' },
-    select: { sepayBankName: true, sepayBankCode: true, sepayAccountNo: true, sepayAccountName: true },
-  })
-  const bank = admin && admin.sepayBankName && admin.sepayBankCode && admin.sepayAccountNo && admin.sepayAccountName
-    ? { bankName: admin.sepayBankName, bankCode: admin.sepayBankCode, accountNo: admin.sepayAccountNo, accountName: admin.sepayAccountName }
-    : null
-
+  // Multi-tenant: ngân hàng để sinh QR thanh toán lấy từ hồ sơ ĐÚNG chủ hóa đơn này
+  // (không còn "admin đầu tiên" — mỗi tenant có thể cấu hình ngân hàng riêng).
   const invoice = await prisma.hoangDungInvoice.findUnique({
     where: { publicSlug: slug },
-    include: { items: { orderBy: { sortOrder: 'asc' } } },
+    include: {
+      items: { orderBy: { sortOrder: 'asc' } },
+      owner: { select: { sepayBankName: true, sepayBankCode: true, sepayAccountNo: true, sepayAccountName: true } },
+    },
   })
   if (!invoice) notFound()
+
+  const { owner } = invoice
+  const bank = owner.sepayBankName && owner.sepayBankCode && owner.sepayAccountNo && owner.sepayAccountName
+    ? { bankName: owner.sepayBankName, bankCode: owner.sepayBankCode, accountNo: owner.sepayAccountNo, accountName: owner.sepayAccountName }
+    : null
 
   return (
     <OrderBoard
