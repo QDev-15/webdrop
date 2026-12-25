@@ -269,7 +269,7 @@ export default function CustomerOrderFlow({
             value={note}
             maxLength={300}
             onChange={(e) => setNote(e.target.value)}
-            placeholder="VD: 15 bánh mặn - 10 bánh chay"
+            placeholder="VD: Giao trước 17h thứ 6"
           />
         </div>
 

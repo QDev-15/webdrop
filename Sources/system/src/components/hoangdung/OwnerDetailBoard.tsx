@@ -479,7 +479,7 @@ export default function OwnerDetailBoard({ invoice: initial, bank, alias }: { in
               <div className="mt-2">
                 <label className="form-label small" htmlFor="od-note">Ghi chú</label>
                 <input id="od-note" className="form-control" value={cNote} maxLength={300}
-                  onChange={(e) => setCNote(e.target.value)} placeholder="VD: 15 mặn - 10 chay" />
+                  onChange={(e) => setCNote(e.target.value)} placeholder="VD: Giao trước 17h thứ 6" />
               </div>
               {createErr && <div className="alert alert-danger py-2 mt-2 mb-0">{createErr}</div>}
               <div className="d-flex gap-2 mt-3">

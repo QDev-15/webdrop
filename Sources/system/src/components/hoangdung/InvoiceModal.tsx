@@ -169,7 +169,7 @@ export default function InvoiceModal({
                   value={form.title}
                   maxLength={200}
                   onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
-                  placeholder="VD: Bánh chưng Tết 2027"
+                  placeholder="VD: Thu tiền tháng 1/2027"
                   required
                 />
               </div>
@@ -186,7 +186,7 @@ export default function InvoiceModal({
                       value={item.name}
                       maxLength={100}
                       onChange={(e) => updateItem(index, { name: e.target.value })}
-                      placeholder="VD: Bánh vuông"
+                      placeholder="VD: Sản phẩm A"
                       required
                     />
                   </div>
